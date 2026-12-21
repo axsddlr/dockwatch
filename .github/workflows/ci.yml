@@ -46,6 +46,10 @@ jobs:
         working-directory: frontend
         run: npm ci
 
+      - name: Dashboard regression tests
+        working-directory: frontend
+        run: npm test
+
       # `npm run build` is `tsc && vite build`, so this typechecks too.
       - name: Build
         working-directory: frontend

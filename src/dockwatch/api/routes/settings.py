@@ -168,16 +168,45 @@ def put_settings(body: dict[str, Any]) -> Any:
                 status_code=422,
                 detail="Hooks are disabled. Set DOCKWATCH_ENABLE_HOOKS=true to configure hooks.",
             )
+        # Validate notification URLs against the payload before deserializing,
+        # because deserialize_settings writes pinned/ignored/auto_update flags
+        # to the store eagerly. This keeps rejected saves side-effect free.
+        for field in ("webhook_url", "discord_webhook", "ntfy_url"):
+            raw_value = body.get(field, getattr(existing, field))
+            if raw_value is not None:
+                _validate_public_url(str(raw_value))
+        flags_before = {
+            "pinned": store.get_pinned(),
+            "ignored": store.get_ignored(),
+            "auto_update": store.get_auto_update(),
+            "health_restart": store.get_health_restart(),
+        }
         try:
             updated = deserialize_settings(body, existing, store)
+            # Re-check resolved values (covers omitted fields resolved from existing).
+            for field in ("webhook_url", "discord_webhook", "ntfy_url"):
+                value = getattr(updated, field)
+                if value:
+                    _validate_public_url(value)
+            save_config(updated)
         except (TypeError, ValueError) as exc:
+            store.set_pinned(flags_before["pinned"])
+            store.set_ignored(flags_before["ignored"])
+            store.set_auto_update(flags_before["auto_update"])
+            store.set_health_restart(flags_before["health_restart"])
             raise HTTPException(status_code=422, detail=f"invalid settings value: {exc}") from exc
-        # SSRF guard: notification URLs must not target private/reserved networks.
-        for field in ("webhook_url", "discord_webhook", "ntfy_url"):
-            value = getattr(updated, field)
-            if value:
-                _validate_public_url(value)
-        save_config(updated)
+        except HTTPException:
+            store.set_pinned(flags_before["pinned"])
+            store.set_ignored(flags_before["ignored"])
+            store.set_auto_update(flags_before["auto_update"])
+            store.set_health_restart(flags_before["health_restart"])
+            raise
+        except Exception:
+            store.set_pinned(flags_before["pinned"])
+            store.set_ignored(flags_before["ignored"])
+            store.set_auto_update(flags_before["auto_update"])
+            store.set_health_restart(flags_before["health_restart"])
+            raise
     return serialize_settings(updated, store)
 
 

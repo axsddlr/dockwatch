@@ -37,6 +37,11 @@ def _image(
 
 
 class PlanPruneTests(unittest.TestCase):
+    def test_bad_policy_never_expands_to_unused(self):
+        for mode, keep in [("typo", 0), ("unused", -1), ("unused", False)]:
+            with self.assertRaises(ValueError):
+                plan_prune([], set(), mode=mode, keep_recent=keep)
+
     def test_retains_newest_keep_recent_per_repository(self) -> None:
         images = [
             _image("a1", ["repo:1"], created=100, size_bytes=10),

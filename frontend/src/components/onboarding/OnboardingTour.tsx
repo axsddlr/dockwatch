@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { ACTIONS, EVENTS, Joyride, STATUS, type EventHandler, type Step } from 'react-joyride'
 import { api } from '../../api/client'
-import { getSession, hasPermission } from '../RequireAuth'
+import { hasPermission, setSession, useSession } from '../RequireAuth'
 
 type TourStep = Step & { data: { route: string } }
 
@@ -130,13 +130,15 @@ function markSettingsTourSeen() {
 export function OnboardingTour() {
   const navigate = useNavigate()
   const location = useLocation()
-  const session = getSession()
+  const session = useSession()
 
   const [activeTour, setActiveTour] = useState<'dashboard' | 'settings' | null>(null)
   const [stepIndex, setStepIndex] = useState(0)
 
+  const permsKey = session?.permissions?.join(',') ?? ''
   const dashboardSteps = useMemo(buildDashboardSteps, [])
-  const settingsSteps = useMemo(buildSettingsSteps, [])
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const settingsSteps = useMemo(buildSettingsSteps, [session?.role, permsKey])
   const steps = activeTour === 'dashboard' ? dashboardSteps : activeTour === 'settings' ? settingsSteps : []
   const run = activeTour !== null
 
@@ -145,16 +147,16 @@ export function OnboardingTour() {
     if (location.pathname === '/' && session?.onboarding_seen === false) {
       setActiveTour('dashboard')
       setStepIndex(0)
-    } else if (isSettingsRoute(location.pathname) && !settingsTourSeen()) {
+    } else if (isSettingsRoute(location.pathname) && !settingsTourSeen() && settingsSteps.length > 0) {
       setActiveTour('settings')
       setStepIndex(0)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [location.pathname])
+  }, [location.pathname, session?.onboarding_seen, settingsSteps.length])
 
   const finish = () => {
     if (activeTour === 'dashboard' && session && !session.onboarding_seen) {
-      session.onboarding_seen = true
+      setSession({ ...session, onboarding_seen: true })
       api.users.completeOnboarding().catch(() => {})
     }
     if (activeTour === 'settings') {

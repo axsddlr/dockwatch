@@ -7,6 +7,7 @@ import { useDashboardStore } from '../../store/dashboardStore'
 export function ScanButton({ name }: { name: string }) {
   const setScanResult = useDashboardStore((s) => s.setScanResult)
   const setScanning = useDashboardStore((s) => s.setScanning)
+  const expandedScan = useDashboardStore((s) => s.expandedScan)
   const setExpandedScan = useDashboardStore((s) => s.setExpandedScan)
   const scanning = useDashboardStore((s) => s.scanningContainers[name])
   const hasScan = !!useDashboardStore((s) => s.scannedContainers[name])
@@ -17,6 +18,7 @@ export function ScanButton({ name }: { name: string }) {
     onMutate: () => setScanning(name, true),
     onSuccess: (data) => {
       setScanning(name, false)
+      setError(null)
       setScanResult(name, data.result)
       setExpandedScan(name)
     },
@@ -34,6 +36,8 @@ export function ScanButton({ name }: { name: string }) {
     mutationFn: () => api.containers.getScan(name),
     onSuccess: (data) => {
       if (data.result) {
+        setScanning(name, false)
+        setError(null)
         setScanResult(name, data.result)
         setExpandedScan(name)
       } else {
@@ -47,7 +51,7 @@ export function ScanButton({ name }: { name: string }) {
 
   const handleClick = () => {
     if (hasScan) {
-      setExpandedScan(name)
+      setExpandedScan(expandedScan === name ? null : name)
       return
     }
     setError(null)
@@ -61,10 +65,15 @@ export function ScanButton({ name }: { name: string }) {
     <div className="relative flex items-center gap-1.5">
       {error && <span className="text-xs text-red-400">{error}</span>}
       <button
+        type="button"
         onClick={handleClick}
         disabled={busy}
-        className="rounded-lg p-1.5 text-[var(--color-text-muted)] hover:bg-[var(--color-border)] hover:text-purple-400 transition-colors disabled:opacity-50"
-        title={error ?? 'Trivy scan'}
+        className={`rounded-lg p-1.5 transition-colors disabled:opacity-50 ${
+          hasScan
+            ? 'text-purple-400 hover:bg-purple-400/10'
+            : 'text-[var(--color-text-muted)] hover:bg-[var(--color-border)] hover:text-purple-400'
+        }`}
+        title={error ?? (hasScan ? 'Toggle Trivy scan results' : 'Trivy scan')}
       >
         {busy ? <Loader2 size={14} className="animate-spin" /> : <Shield size={14} />}
       </button>

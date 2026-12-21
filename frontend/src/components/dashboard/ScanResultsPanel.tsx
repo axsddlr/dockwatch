@@ -1,5 +1,8 @@
 import { useState } from 'react'
-import { AlertTriangle, ShieldAlert, ShieldCheck, ExternalLink, X, Skull } from 'lucide-react'
+import { useMutation } from '@tanstack/react-query'
+import { AlertTriangle, RefreshCw, ShieldAlert, ShieldCheck, ExternalLink, X, Skull } from 'lucide-react'
+import { api, ApiError } from '../../api/client'
+import { useDashboardStore } from '../../store/dashboardStore'
 import type { TrivyScanResult, TrivyFinding } from '../../types'
 
 const SEVERITY_ICON: Record<string, typeof Skull> = {
@@ -62,6 +65,31 @@ export function ScanResultsPanel({
   onClose: () => void
 }) {
   const [activeSeverity, setActiveSeverity] = useState<string | null>(null)
+  const [rescanError, setRescanError] = useState<string | null>(null)
+  const setScanResult = useDashboardStore((s) => s.setScanResult)
+  const setScanning = useDashboardStore((s) => s.setScanning)
+
+  const rescanMutation = useMutation({
+    mutationFn: async () => {
+      await api.containers.invalidateScan(name).catch((e) => {
+        if (e instanceof ApiError && e.status === 404) return
+        throw e
+      })
+      return api.containers.scan(name)
+    },
+    onMutate: () => {
+      setRescanError(null)
+      setScanning(name, true)
+    },
+    onSuccess: (data) => {
+      setScanning(name, false)
+      setScanResult(name, data.result)
+    },
+    onError: (e: Error) => {
+      setScanning(name, false)
+      setRescanError(e.message)
+    },
+  })
 
   if (result.error) {
     return (
@@ -71,11 +99,26 @@ export function ScanResultsPanel({
             <ShieldAlert size={14} className="text-red-400" />
             Scan: {name}
           </div>
-          <button onClick={onClose} className="rounded p-0.5 text-[var(--color-text-dim)] hover:text-[var(--color-text-primary)]">
-            <X size={14} />
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => rescanMutation.mutate()}
+              disabled={rescanMutation.isPending}
+              className="inline-flex items-center gap-1 rounded border border-[var(--color-border)] px-2 py-0.5 text-[11px] font-medium text-[var(--color-text-primary)] hover:bg-[var(--color-border)] transition-colors disabled:opacity-50"
+            >
+              <RefreshCw size={11} className={rescanMutation.isPending ? 'animate-spin' : ''} />
+              Rescan
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded p-0.5 text-[var(--color-text-dim)] hover:text-[var(--color-text-primary)]"
+            >
+              <X size={14} />
+            </button>
+          </div>
         </div>
-        <p className="text-xs text-red-400">{result.error}</p>
+        <p className="text-xs text-red-400">{rescanError ?? result.error}</p>
       </div>
     )
   }
@@ -102,10 +145,27 @@ export function ScanResultsPanel({
             ({result.total_count} vulns)
           </span>
         </div>
-        <button onClick={onClose} className="rounded p-0.5 text-[var(--color-text-dim)] hover:text-[var(--color-text-primary)]">
-          <X size={14} />
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => rescanMutation.mutate()}
+            disabled={rescanMutation.isPending}
+            className="inline-flex items-center gap-1 rounded border border-[var(--color-border)] px-2 py-0.5 text-[11px] font-medium text-[var(--color-text-primary)] hover:bg-[var(--color-border)] transition-colors disabled:opacity-50"
+          >
+            <RefreshCw size={11} className={rescanMutation.isPending ? 'animate-spin' : ''} />
+            Rescan
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded p-0.5 text-[var(--color-text-dim)] hover:text-[var(--color-text-primary)]"
+          >
+            <X size={14} />
+          </button>
+        </div>
       </div>
+
+      {rescanError && <p className="px-4 pb-2 text-xs text-red-400">{rescanError}</p>}
 
       <div className="flex gap-1 px-4 pb-2.5">
         {bars.map((b) => {

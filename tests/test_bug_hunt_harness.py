@@ -30,6 +30,10 @@ class _FakeWebSocket:
     def __init__(self, fail: bool = False) -> None:
         self.fail = fail
         self.sent: list[str] = []
+        self.close_code: int | None = None
+
+    async def close(self, code: int = 1000) -> None:
+        self.close_code = code
 
     async def send_text(self, message: str) -> None:
         if self.fail:
@@ -63,6 +67,8 @@ class TestWsBroadcast:
         assert good.sent, "healthy client should still receive the message"
         assert dead not in manager.active, "dead connection should be pruned"
         assert good in manager.active
+        assert dead.close_code == 1011
+        assert good.close_code is None
 
 
 class TestTrivyTimeoutKillsProcess:

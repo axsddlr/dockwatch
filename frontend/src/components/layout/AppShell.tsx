@@ -1,5 +1,6 @@
 import { type ReactNode, useEffect, useState } from 'react'
 import { NavLink, useNavigate } from 'react-router-dom'
+import { useQueryClient } from '@tanstack/react-query'
 import {
   LayoutGrid,
   Settings,
@@ -12,11 +13,14 @@ import {
   Moon,
 } from 'lucide-react'
 import { api } from '../../api/client'
-import { hasPermission } from '../RequireAuth'
+import { clearSession, hasPermission, useSession } from '../RequireAuth'
 import { OnboardingTour } from '../onboarding/OnboardingTour'
 import { getTheme, setTheme } from '../../lib/theme'
+import { resetDashboardStore } from '../../store/dashboardStore'
 
 export function AppShell({ children }: { children: ReactNode }) {
+  useSession()
+  const queryClient = useQueryClient()
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [version, setVersion] = useState('')
   const [theme, setThemeState] = useState(getTheme)
@@ -29,16 +33,27 @@ export function AppShell({ children }: { children: ReactNode }) {
   }
 
   useEffect(() => {
-    fetch('/api/version')
-      .then((r) => r.json())
-      .then((d) => setVersion(d.version ?? ''))
+    let cancelled = false
+    api
+      .version()
+      .then((d) => {
+        if (!cancelled) setVersion(d?.version ?? '')
+      })
       .catch(() => {})
+    return () => {
+      cancelled = true
+    }
   }, [])
 
   const handleLogout = async () => {
     try {
       await api.auth.logout()
+    } catch {
+      /* proceed with local cleanup even if server logout fails */
     } finally {
+      clearSession()
+      resetDashboardStore()
+      queryClient.clear()
       navigate('/login', { replace: true })
     }
   }

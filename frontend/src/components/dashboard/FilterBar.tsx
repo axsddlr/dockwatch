@@ -1,4 +1,4 @@
-import { useDashboardStore } from '../../store/dashboardStore'
+import { selectVisibleResults, useDashboardStore } from '../../store/dashboardStore'
 import { deriveStatus, STATUS_CONFIG, type ContainerStatus } from '../../types'
 
 const STATUSES: ContainerStatus[] = ['UP_TO_DATE', 'OUTDATED', 'PINNED', 'LOCAL', 'UNKNOWN', 'ERROR']
@@ -7,14 +7,10 @@ export function FilterBar() {
   const results = useDashboardStore((s) => s.results)
   const selected = useDashboardStore((s) => s.selectedStatuses)
   const selectedSource = useDashboardStore((s) => s.selectedSource)
+  const selectedEnvironment = useDashboardStore((s) => s.selectedEnvironment)
   const toggle = useDashboardStore((s) => s.toggleStatusFilter)
 
-  // The 'agents' tab value is the API source name; container rows carry the
-  // singular 'agent' source.
-  const actualSource = selectedSource === 'agents' ? 'agent' : selectedSource
-  const sourceFiltered = selectedSource === 'all'
-    ? results
-    : results.filter((r) => r.container_info.source === actualSource)
+  const sourceFiltered = selectVisibleResults(results, selectedSource, selectedEnvironment)
 
   const counts = sourceFiltered.reduce((acc, r) => {
     const status = deriveStatus(r)

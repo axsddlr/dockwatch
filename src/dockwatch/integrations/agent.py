@@ -27,7 +27,13 @@ _T = TypeVar("_T")
 # non-idempotent command (an at-most-once violation). Exec therefore retries
 # only connect-phase failures, which guarantee the request was never delivered.
 _RETRYABLE = (httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadTimeout)
+# Connect-phase failures guarantee the request never reached the agent, so
+# retrying once is safe for at-most-once actions. ReadTimeout is excluded:
+# the server may already have executed the update/rollback/restart/delete or
+# non-idempotent command, and replaying it could duplicate the side effect
+# (or turn a successful delete into a misleading 404).
 _EXEC_RETRYABLE = (httpx.ConnectError, httpx.ConnectTimeout)
+_AT_MOST_ONCE_RETRYABLE = _EXEC_RETRYABLE
 _RETRY_BACKOFF_SECONDS = 1.0
 
 
@@ -112,7 +118,7 @@ class AgentClient:
                 )
 
         try:
-            response = await _with_retry(_call)
+            response = await _with_retry(_call, retryable=_AT_MOST_ONCE_RETRYABLE)
             response.raise_for_status()
         except httpx.HTTPError as exc:
             raise AgentError(f"agent {action} failed for container {container_id}: {exc}") from exc
@@ -127,7 +133,7 @@ class AgentClient:
                 )
 
         try:
-            response = await _with_retry(_call)
+            response = await _with_retry(_call, retryable=_AT_MOST_ONCE_RETRYABLE)
             response.raise_for_status()
         except httpx.HTTPError as exc:
             raise AgentError(f"agent restart failed for container {container_id}: {exc}") from exc
@@ -178,7 +184,7 @@ class AgentClient:
                 )
 
         try:
-            response = await _with_retry(_call)
+            response = await _with_retry(_call, retryable=_AT_MOST_ONCE_RETRYABLE)
             response.raise_for_status()
         except httpx.HTTPError as exc:
             raise AgentError(f"agent delete failed for container {container_id}: {exc}") from exc
@@ -193,7 +199,7 @@ class AgentClient:
                 )
 
         try:
-            response = await _with_retry(_call)
+            response = await _with_retry(_call, retryable=_AT_MOST_ONCE_RETRYABLE)
             response.raise_for_status()
         except httpx.HTTPError as exc:
             raise AgentError(f"agent image delete failed for {image_id}: {exc}") from exc

@@ -55,20 +55,26 @@ export function HealthConfig({
   onToggle: (field: string) => void
 }) {
   const runCheck = useRunHealthCheck()
-  const [checkMessage, setCheckMessage] = useState<string | null>(null)
+  const [checkStatus, setCheckStatus] = useState<{ text: string; isError: boolean } | null>(null)
 
   const handleRunCheck = async () => {
-    setCheckMessage(null)
+    setCheckStatus(null)
     try {
       const result = await runCheck.mutateAsync()
-      setCheckMessage(`Health check complete (${result.states.length} container(s)).`)
+      setCheckStatus({
+        text: `Health check complete (${result.states.length} container(s)).`,
+        isError: false,
+      })
       try {
         await refreshDashboardResults()
       } catch {
         // Best-effort: the check succeeded even if the follow-up refresh failed.
       }
     } catch (e) {
-      setCheckMessage(e instanceof Error ? e.message : 'Health check failed')
+      setCheckStatus({
+        text: e instanceof Error ? e.message : 'Health check failed',
+        isError: true,
+      })
     }
   }
 
@@ -82,13 +88,18 @@ export function HealthConfig({
 
       <div className="flex items-center gap-3">
         <button
+          type="button"
           onClick={handleRunCheck}
           disabled={runCheck.isPending}
           className="inline-flex items-center gap-2 rounded-lg border border-[var(--color-border)] px-3 py-1.5 text-xs font-medium text-[var(--color-text-muted)] hover:bg-[var(--color-border)] hover:text-[var(--color-text-primary)] transition-colors disabled:opacity-50"
         >
           {runCheck.isPending ? 'Checking...' : 'Run health check'}
         </button>
-        {checkMessage && <span className="text-xs text-[var(--color-text-muted)]">{checkMessage}</span>}
+        {checkStatus && (
+          <span className={`text-xs ${checkStatus.isError ? 'text-red-400' : 'text-green-400'}`}>
+            {checkStatus.text}
+          </span>
+        )}
       </div>
 
       <Toggle checked={enabled} onToggle={() => onToggle('health_enabled')} label="Enabled" />

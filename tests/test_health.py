@@ -125,6 +125,12 @@ class ContainerHealthKeyTests(unittest.TestCase):
 
 
 class DecideRestartTests(unittest.TestCase):
+    def test_stale_unhealthy_flag_does_not_restart_inactive_container(self):
+        for state in ("paused", "restarting", "exited", "dead", None):
+            sample = _sample(state=state, health_status="unhealthy")
+            decision = decide_restart(_record(consecutive=5), sample, _policy(restart_unhealthy_only=True), _now())
+            self.assertFalse(decision.should_restart)
+
     def test_disabled(self) -> None:
         decision = decide_restart(None, _sample(health_status="unhealthy"), _policy(enabled=False), _now())
         self.assertFalse(decision.should_restart)

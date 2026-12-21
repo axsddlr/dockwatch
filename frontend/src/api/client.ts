@@ -9,23 +9,75 @@ class ApiError extends Error {
   }
 }
 
+export function formatApiErrorDetail(body: unknown, statusText: string, status: number): string {
+  if (body && typeof body === 'object') {
+    const record = body as Record<string, unknown>
+    const detail = record.detail
+    if (typeof detail === 'string' && detail.trim()) return detail
+    if (Array.isArray(detail) && detail.length > 0) {
+      const parts = detail
+        .map((item) => {
+          if (typeof item === 'string' && item.trim()) return item
+          if (item && typeof item === 'object' && typeof (item as Record<string, unknown>).msg === 'string') {
+            const rawLoc = (item as Record<string, unknown>).loc
+            const loc = Array.isArray(rawLoc)
+              ? rawLoc.filter((part) => part !== 'body').join('.')
+              : ''
+            const msg = ((item as Record<string, unknown>).msg as string).trim()
+            return loc ? `${loc}: ${msg}` : msg
+          }
+          return null
+        })
+        .filter((part): part is string => Boolean(part))
+      if (parts.length > 0) return parts.join('; ')
+    }
+    if (typeof record.message === 'string' && record.message.trim()) return record.message
+    if (typeof record.error === 'string' && record.error.trim()) return record.error
+  }
+  if (statusText && statusText.trim()) return statusText
+  return `Request failed (HTTP ${status})`
+}
+
 async function request<T>(url: string, options?: RequestInit): Promise<T> {
+  const { headers: optionHeaders, ...restOptions } = options ?? {}
+  const headers: HeadersInit = {
+    ...(restOptions.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+    ...optionHeaders,
+  }
   const res = await fetch(url, {
     credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json', ...options?.headers },
-    ...options,
+    ...restOptions,
+    headers,
   })
   if (!res.ok) {
     if (res.status === 401 && url !== '/api/auth/login' && url !== '/api/auth/session') {
-      window.dispatchEvent(new CustomEvent('dockwatch:unauthorized'))
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('dockwatch:unauthorized'))
+      }
     }
-    const body = await res.json().catch(() => ({ detail: res.statusText }))
-    throw new ApiError(body.detail || res.statusText, res.status)
+    const text = await res.text().catch(() => '')
+    let body: unknown = null
+    if (text) {
+      try {
+        body = JSON.parse(text)
+      } catch {
+        body = null
+      }
+    }
+    throw new ApiError(formatApiErrorDetail(body, res.statusText, res.status), res.status)
   }
-  return res.json()
+  if (res.status === 204) return undefined as T
+  const text = await res.text()
+  if (!text) return undefined as T
+  try {
+    return JSON.parse(text) as T
+  } catch {
+    throw new ApiError(`Invalid JSON response from server (HTTP ${res.status})`, res.status)
+  }
 }
 
 export const api = {
+  version: () => request<{ version: string }>('/api/version'),
   containers: {
     list: () => request<UpdateResult[]>('/api/containers'),
     check: (source = 'local', environment?: string) => {

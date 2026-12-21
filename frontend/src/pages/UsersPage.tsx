@@ -1,7 +1,7 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { Plus, Trash2, Shield } from 'lucide-react'
 import { api, ApiError } from '../api/client'
-import { hasPermission, NoAccess } from '../components/RequireAuth'
+import { hasPermission, NoAccess, useSession } from '../components/RequireAuth'
 import type { UserRecord, RoleRecord } from '../types'
 
 export function UsersPage() {
@@ -10,36 +10,49 @@ export function UsersPage() {
 }
 
 function UsersPageInner() {
+  const session = useSession()
   const [users, setUsers] = useState<UserRecord[]>([])
   const [roles, setRoles] = useState<RoleRecord[]>([])
+  const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [showCreateUser, setShowCreateUser] = useState(false)
   const [showCreateRole, setShowCreateRole] = useState(false)
+  const mountedRef = useRef(true)
 
   const loadData = async () => {
     try {
       const [u, r] = await Promise.all([api.users.list(), api.roles.list()])
+      if (!mountedRef.current) return
       setUsers(u)
       setRoles(r)
       setError(null)
     } catch (e) {
+      if (!mountedRef.current) return
       setError(e instanceof ApiError ? e.message : 'Failed to load data.')
+    } finally {
+      if (mountedRef.current) setLoading(false)
     }
   }
 
   useEffect(() => {
-    loadData()
+    mountedRef.current = true
+    void loadData()
+    return () => {
+      mountedRef.current = false
+    }
   }, [])
 
   return (
     <div className="space-y-6">
       <div className="flex items-center gap-2">
         <Shield size={20} className="text-[var(--color-primary)]" />
-        <h1 className="text-lg font-semibold text-[var(--color-text-primary)]">Users & Roles</h1>
+        <h1 className="text-lg font-semibold text-[var(--color-text-primary)]">Users &amp; Roles</h1>
       </div>
 
       {error && (
-        <p className="text-xs text-red-400">{error}</p>
+        <div className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-400">
+          {error}
+        </div>
       )}
 
       <div className="max-w-3xl space-y-8">
@@ -47,6 +60,7 @@ function UsersPageInner() {
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-semibold text-[var(--color-text-primary)]">Users</h2>
             <button
+              type="button"
               data-tour="users-create"
               onClick={() => setShowCreateUser(!showCreateUser)}
               className="inline-flex items-center gap-1 rounded-lg border border-[var(--color-border)] px-3 py-1.5 text-xs font-medium text-[var(--color-text-primary)] hover:bg-[var(--color-border)] transition-colors"
@@ -57,7 +71,11 @@ function UsersPageInner() {
           </div>
 
           {showCreateUser && (
-            <CreateUserForm roles={roles} onCreated={loadData} onClose={() => setShowCreateUser(false)} />
+            <CreateUserForm
+              roles={roles}
+              onCreated={() => void loadData()}
+              onClose={() => setShowCreateUser(false)}
+            />
           )}
 
           <div data-tour="users-table" className="rounded-lg border border-[var(--color-border)] overflow-hidden">
@@ -71,27 +89,44 @@ function UsersPageInner() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--color-border)]">
-                {users.map((u) => (
-                  <tr key={u.id} className="hover:bg-[var(--color-border)]/30">
-                    <td className="px-4 py-2 text-[var(--color-text-primary)]">{u.username}</td>
-                    <td className="px-4 py-2">
-                      <UserRoleSelect
-                        userId={u.id}
-                        currentRole={u.role_name}
-                        roles={roles}
-                        onChange={loadData}
-                        setPageError={setError}
-                      />
-                    </td>
-                    <td className="px-4 py-2 text-[var(--color-text-muted)] text-xs">{u.created_at?.slice(0, 10)}</td>
-                    <td className="px-4 py-2 text-right">
-                      <DeleteUserButton userId={u.id} username={u.username} onDeleted={loadData} setPageError={setError} />
-                    </td>
-                  </tr>
-                ))}
+                {users.map((u) => {
+                  const isSelf = Boolean(session?.username && u.username === session.username)
+                  return (
+                    <tr key={u.id} className="hover:bg-[var(--color-border)]/30">
+                      <td className="px-4 py-2 text-[var(--color-text-primary)]">
+                        {u.username}
+                        {isSelf && (
+                          <span className="ml-1.5 text-[10px] text-[var(--color-text-dim)]">(you)</span>
+                        )}
+                      </td>
+                      <td className="px-4 py-2">
+                        <UserRoleSelect
+                          userId={u.id}
+                          currentRole={u.role_name}
+                          roles={roles}
+                          onChange={() => void loadData()}
+                          setPageError={setError}
+                        />
+                      </td>
+                      <td className="px-4 py-2 text-[var(--color-text-muted)] text-xs">{u.created_at?.slice(0, 10)}</td>
+                      <td className="px-4 py-2 text-right">
+                        {!isSelf && (
+                          <DeleteUserButton
+                            userId={u.id}
+                            username={u.username}
+                            onDeleted={() => void loadData()}
+                            setPageError={setError}
+                          />
+                        )}
+                      </td>
+                    </tr>
+                  )
+                })}
                 {users.length === 0 && (
                   <tr>
-                    <td colSpan={4} className="px-4 py-6 text-center text-xs text-[var(--color-text-muted)]">No users found.</td>
+                    <td colSpan={4} className="px-4 py-6 text-center text-xs text-[var(--color-text-muted)]">
+                      {loading ? 'Loading users...' : 'No users found.'}
+                    </td>
                   </tr>
                 )}
               </tbody>
@@ -103,6 +138,7 @@ function UsersPageInner() {
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-semibold text-[var(--color-text-primary)]">Roles</h2>
             <button
+              type="button"
               onClick={() => setShowCreateRole(!showCreateRole)}
               className="inline-flex items-center gap-1 rounded-lg border border-[var(--color-border)] px-3 py-1.5 text-xs font-medium text-[var(--color-text-primary)] hover:bg-[var(--color-border)] transition-colors"
             >
@@ -112,7 +148,7 @@ function UsersPageInner() {
           </div>
 
           {showCreateRole && (
-            <CreateRoleForm onCreated={loadData} onClose={() => setShowCreateRole(false)} />
+            <CreateRoleForm onCreated={() => void loadData()} onClose={() => setShowCreateRole(false)} />
           )}
 
           <div className="rounded-lg border border-[var(--color-border)] overflow-hidden">
@@ -143,7 +179,11 @@ function UsersPageInner() {
                     </td>
                     <td className="px-4 py-2 text-right">
                       {!r.is_builtin && (
-                        <DeleteRoleButton roleName={r.name} onDeleted={loadData} setPageError={setError} />
+                        <DeleteRoleButton
+                          roleName={r.name}
+                          onDeleted={() => void loadData()}
+                          setPageError={setError}
+                        />
                       )}
                     </td>
                   </tr>
@@ -164,18 +204,25 @@ function UserRoleSelect({ userId, currentRole, roles, onChange, setPageError }: 
   onChange: () => void
   setPageError: (msg: string | null) => void
 }) {
+  const [updating, setUpdating] = useState(false)
+
   return (
     <select
       value={currentRole}
+      disabled={updating}
       onChange={async (e) => {
+        const nextRole = e.target.value
+        setUpdating(true)
         try {
-          await api.users.updateRole(userId, e.target.value)
+          await api.users.updateRole(userId, nextRole)
           onChange()
         } catch (err) {
           setPageError(err instanceof ApiError ? err.message : 'Failed to update role.')
+        } finally {
+          setUpdating(false)
         }
       }}
-      className="rounded border border-[var(--color-border)] bg-[var(--color-bg-input)] px-2 py-1 text-xs text-[var(--color-text-primary)] focus:border-[var(--color-primary)] focus:outline-none"
+      className="rounded border border-[var(--color-border)] bg-[var(--color-bg-input)] px-2 py-1 text-xs text-[var(--color-text-primary)] focus:border-[var(--color-primary)] focus:outline-none disabled:opacity-50"
     >
       {roles.map((r) => (
         <option key={r.name} value={r.name}>{r.name}</option>
@@ -191,27 +238,36 @@ function DeleteUserButton({ userId, username, onDeleted, setPageError }: {
   setPageError: (msg: string | null) => void
 }) {
   const [confirming, setConfirming] = useState(false)
+  const [deleting, setDeleting] = useState(false)
 
   if (confirming) {
     return (
       <div className="inline-flex items-center gap-1">
         <button
+          type="button"
+          disabled={deleting}
           onClick={async () => {
+            setDeleting(true)
             try {
               await api.users.delete(userId)
+              setConfirming(false)
               onDeleted()
             } catch (err) {
               setPageError(err instanceof ApiError ? err.message : 'Failed to delete user.')
+              setConfirming(false)
+            } finally {
+              setDeleting(false)
             }
-            setConfirming(false)
           }}
-          className="rounded bg-red-500/20 px-2 py-0.5 text-[10px] text-red-400 hover:bg-red-500/30"
+          className="rounded bg-red-500/20 px-2 py-0.5 text-[10px] text-red-400 hover:bg-red-500/30 disabled:opacity-50"
         >
-          Confirm
+          {deleting ? 'Deleting...' : 'Confirm'}
         </button>
         <button
+          type="button"
+          disabled={deleting}
           onClick={() => setConfirming(false)}
-          className="rounded px-2 py-0.5 text-[10px] text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)]"
+          className="rounded px-2 py-0.5 text-[10px] text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)] disabled:opacity-50"
         >
           Cancel
         </button>
@@ -221,6 +277,7 @@ function DeleteUserButton({ userId, username, onDeleted, setPageError }: {
 
   return (
     <button
+      type="button"
       onClick={() => setConfirming(true)}
       title={`Delete ${username}`}
       className="rounded p-1 text-[var(--color-text-muted)] hover:bg-red-500/10 hover:text-red-400 transition-colors"
@@ -236,27 +293,36 @@ function DeleteRoleButton({ roleName, onDeleted, setPageError }: {
   setPageError: (msg: string | null) => void
 }) {
   const [confirming, setConfirming] = useState(false)
+  const [deleting, setDeleting] = useState(false)
 
   if (confirming) {
     return (
       <div className="inline-flex items-center gap-1">
         <button
+          type="button"
+          disabled={deleting}
           onClick={async () => {
+            setDeleting(true)
             try {
               await api.roles.delete(roleName)
+              setConfirming(false)
               onDeleted()
             } catch (err) {
               setPageError(err instanceof ApiError ? err.message : 'Failed to delete role.')
+              setConfirming(false)
+            } finally {
+              setDeleting(false)
             }
-            setConfirming(false)
           }}
-          className="rounded bg-red-500/20 px-2 py-0.5 text-[10px] text-red-400 hover:bg-red-500/30"
+          className="rounded bg-red-500/20 px-2 py-0.5 text-[10px] text-red-400 hover:bg-red-500/30 disabled:opacity-50"
         >
-          Confirm
+          {deleting ? 'Deleting...' : 'Confirm'}
         </button>
         <button
+          type="button"
+          disabled={deleting}
           onClick={() => setConfirming(false)}
-          className="rounded px-2 py-0.5 text-[10px] text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)]"
+          className="rounded px-2 py-0.5 text-[10px] text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)] disabled:opacity-50"
         >
           Cancel
         </button>
@@ -266,6 +332,7 @@ function DeleteRoleButton({ roleName, onDeleted, setPageError }: {
 
   return (
     <button
+      type="button"
       onClick={() => setConfirming(true)}
       title={`Delete ${roleName}`}
       className="rounded p-1 text-[var(--color-text-muted)] hover:bg-red-500/10 hover:text-red-400 transition-colors"
@@ -294,7 +361,14 @@ function CreateUserForm({ roles, onCreated, onClose }: {
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [roleName, setRoleName] = useState(roles[0]?.name ?? '')
+  const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (!roleName && roles.length > 0) {
+      setRoleName(roles[0].name)
+    }
+  }, [roleName, roles])
 
   return (
     <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-panel)] p-4 space-y-3">
@@ -326,24 +400,30 @@ function CreateUserForm({ roles, onCreated, onClose }: {
       {error && <p className="text-xs text-red-400">{error}</p>}
       <div className="flex items-center gap-2">
         <button
+          type="button"
           onClick={async () => {
             setError(null)
+            setSubmitting(true)
             try {
               await api.users.create(username, password, roleName)
               onCreated()
               onClose()
             } catch (err) {
               setError(err instanceof ApiError ? err.message : 'Failed to create user.')
+            } finally {
+              setSubmitting(false)
             }
           }}
-          disabled={!username || !password}
+          disabled={submitting || !username.trim() || !password || !roleName}
           className="rounded-lg bg-[var(--color-primary)] px-4 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
         >
-          Create
+          {submitting ? 'Creating...' : 'Create'}
         </button>
         <button
+          type="button"
+          disabled={submitting}
           onClick={onClose}
-          className="rounded-lg px-4 py-1.5 text-xs text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)]"
+          className="rounded-lg px-4 py-1.5 text-xs text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)] disabled:opacity-50"
         >
           Cancel
         </button>
@@ -358,6 +438,7 @@ function CreateRoleForm({ onCreated, onClose }: {
 }) {
   const [name, setName] = useState('')
   const [perms, setPerms] = useState<Set<string>>(new Set(['view_containers']))
+  const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
   const toggle = (p: string) => {
@@ -399,24 +480,30 @@ function CreateRoleForm({ onCreated, onClose }: {
       {error && <p className="text-xs text-red-400">{error}</p>}
       <div className="flex items-center gap-2">
         <button
+          type="button"
           onClick={async () => {
             setError(null)
+            setSubmitting(true)
             try {
               await api.roles.create(name, [...perms])
               onCreated()
               onClose()
             } catch (err) {
               setError(err instanceof ApiError ? err.message : 'Failed to create role.')
+            } finally {
+              setSubmitting(false)
             }
           }}
-          disabled={!name.trim() || perms.size === 0}
+          disabled={submitting || !name.trim() || perms.size === 0}
           className="rounded-lg bg-[var(--color-primary)] px-4 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
         >
-          Create Role
+          {submitting ? 'Creating...' : 'Create Role'}
         </button>
         <button
+          type="button"
+          disabled={submitting}
           onClick={onClose}
-          className="rounded-lg px-4 py-1.5 text-xs text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)]"
+          className="rounded-lg px-4 py-1.5 text-xs text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)] disabled:opacity-50"
         >
           Cancel
         </button>

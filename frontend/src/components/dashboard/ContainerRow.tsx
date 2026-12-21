@@ -1,9 +1,29 @@
 import { useState } from 'react'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { History, HeartPulse, ImageOff, Info, Pin, PinOff, PowerCircle, RefreshCw, Rocket, ScrollText, Trash2, Zap, ZapOff } from 'lucide-react'
-import { api } from '../../api/client'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
+import {
+  History,
+  HeartPulse,
+  ImageOff,
+  Info,
+  Pin,
+  PinOff,
+  PowerCircle,
+  RefreshCw,
+  Rocket,
+  ScrollText,
+  Trash2,
+  X,
+  Zap,
+  ZapOff,
+} from 'lucide-react'
+import { api, ApiError } from '../../api/client'
+import { useSettings } from '../../hooks/useSettings'
 import { hasPermission } from '../RequireAuth'
-import { refreshDashboardResults, useDashboardStore } from '../../store/dashboardStore'
+import {
+  refreshDashboardResults,
+  runDashboardCheck,
+  useDashboardStore,
+} from '../../store/dashboardStore'
 import { deriveStatus, STATUS_CONFIG, BUMP_COLORS, type UpdateResult } from '../../types'
 import { UpdateDialog } from './UpdateDialog'
 import { ScanButton } from './ScanButton'
@@ -11,10 +31,13 @@ import { ScanResultsPanel } from './ScanResultsPanel'
 import { HistoryPanel } from './HistoryPanel'
 import { LogsPanel } from './LogsPanel'
 import { ActionMenu, ActionMenuItem } from './ActionMenu'
+import { ConfirmActionDialog } from './ConfirmActionDialog'
 
 interface ContainerRowProps {
   result: UpdateResult
 }
+
+type ConfirmActionKind = 'restart' | 'delete_image' | 'delete_container'
 
 export function ContainerRow({ result }: ContainerRowProps) {
   const queryClient = useQueryClient()
@@ -23,94 +46,156 @@ export function ContainerRow({ result }: ContainerRowProps) {
   const [showUpdate, setShowUpdate] = useState(false)
   const [showHistory, setShowHistory] = useState(false)
   const [showLogs, setShowLogs] = useState(false)
-  const [message, setMessage] = useState<string | null>(null)
-  const scanResult = useDashboardStore((s) => s.scannedContainers[result.container_info.name])
+  const [notice, setNotice] = useState<{ text: string; tone: 'success' | 'error' } | null>(null)
+  const [confirmAction, setConfirmAction] = useState<ConfirmActionKind | null>(null)
+  const [actionError, setActionError] = useState<string | null>(null)
+  const [forceDeleteContainer, setForceDeleteContainer] = useState(false)
+  const [forceDeleteImage, setForceDeleteImage] = useState(false)
+  const [autoUpdateOverride, setAutoUpdateOverride] = useState<boolean | null>(null)
+
+  const containerName = result.container_info.name
+  const source = result.container_info.source
+  const isChecking = useDashboardStore((s) => s.isChecking)
+  const scanResult = useDashboardStore((s) => s.scannedContainers[containerName])
   const expandedScan = useDashboardStore((s) => s.expandedScan)
   const setExpandedScan = useDashboardStore((s) => s.setExpandedScan)
-  const isScanOpen = expandedScan === result.container_info.name
+  const clearScanResult = useDashboardStore((s) => s.clearScanResult)
+  const removeContainerResult = useDashboardStore((s) => s.removeContainerResult)
+  const isScanOpen = expandedScan === containerName
+
+  const canManageSettings = hasPermission('manage_settings')
+
+  const applyPinState = (pinned: boolean) => {
+    const store = useDashboardStore.getState()
+    store.setResults(
+      store.results.map((r) =>
+        r.container_info.name === containerName
+          ? {
+              ...r,
+              status: pinned ? 'PINNED' : null,
+              container_info: { ...r.container_info, pinned_override: pinned },
+            }
+          : r,
+      ),
+    )
+  }
 
   const pinMutation = useMutation({
     mutationFn: () =>
       status === 'PINNED'
-        ? api.containers.unpin(result.container_info.name)
-        : api.containers.pin(result.container_info.name),
+        ? api.containers.unpin(containerName)
+        : api.containers.pin(containerName),
     onSuccess: (data) => {
-      // The dashboard renders from the zustand store, not a ['containers']
-      // react-query fetch — invalidating that key does nothing. Reflect the
-      // authoritative pinned list from the API response immediately instead.
-      const name = result.container_info.name
-      const pinned = data.pinned.includes(name)
-      useDashboardStore.getState().setResults(
-        useDashboardStore.getState().results.map((r) =>
-          r.container_info.name === name
-            ? {
-                ...r,
-                status: pinned ? 'PINNED' : null,
-                container_info: { ...r.container_info, pinned_override: pinned },
-              }
-            : r,
-        ),
-      )
+      setNotice(null)
+      applyPinState(data.pinned.includes(containerName))
+    },
+    onError: (e: Error) => {
+      if (e instanceof ApiError && e.status === 404 && status === 'PINNED') {
+        applyPinState(false)
+        return
+      }
+      setNotice({ text: e.message, tone: 'error' })
     },
   })
 
-  const settingsQuery = useQuery({
-    queryKey: ['settings'],
-    queryFn: () => api.settings.get(),
-    staleTime: 30_000,
-  })
-  const isAutoUpdate = !!settingsQuery.data?.auto_update.includes(result.container_info.name)
+  const settingsQuery = useSettings(canManageSettings)
+  const isAutoUpdate =
+    autoUpdateOverride ?? Boolean(settingsQuery.data?.auto_update.includes(containerName))
+
   const autoUpdateMutation = useMutation({
     mutationFn: () =>
       isAutoUpdate
-        ? api.containers.disableAutoUpdate(result.container_info.name)
-        : api.containers.enableAutoUpdate(result.container_info.name),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['settings'] })
+        ? api.containers.disableAutoUpdate(containerName)
+        : api.containers.enableAutoUpdate(containerName),
+    onSuccess: (data) => {
+      setNotice(null)
+      setAutoUpdateOverride(data.auto_update.includes(containerName))
+      if (canManageSettings) {
+        queryClient.invalidateQueries({ queryKey: ['settings'] })
+      }
+    },
+    onError: (e: Error) => {
+      if (e instanceof ApiError && e.status === 404 && isAutoUpdate) {
+        setAutoUpdateOverride(false)
+        if (canManageSettings) {
+          queryClient.invalidateQueries({ queryKey: ['settings'] })
+        }
+        return
+      }
+      setNotice({ text: e.message, tone: 'error' })
     },
   })
 
   const singleCheckMutation = useMutation({
-    mutationFn: () => api.containers.check('local'),
+    mutationFn: () => {
+      const checkSource = source === 'agent' ? 'agents' : source
+      const checkEnv = source === 'portainer' ? result.container_info.environment_id : null
+      return runDashboardCheck({
+        source: checkSource,
+        environment: checkEnv,
+        canScan: true,
+      })
+    },
     onSuccess: (data) => {
-      setMessage(data.length > 0 ? 'Check completed.' : 'No results.')
+      setNotice({
+        text: data.length > 0 ? 'Check completed.' : 'No containers returned.',
+        tone: 'success',
+      })
     },
     onError: (e: Error) => {
-      setMessage(e.message)
+      setNotice({ text: e.message, tone: 'error' })
     },
   })
 
   const restartMutation = useMutation({
-    mutationFn: () => api.containers.restart(result.container_info.name),
+    mutationFn: () => api.containers.restart(containerName),
     onSuccess: (data) => {
-      setMessage(data.plan.message)
+      setActionError(null)
+      setConfirmAction(null)
+      setNotice({ text: data.plan.message, tone: 'success' })
+      queryClient.invalidateQueries({ queryKey: ['containerHistory', containerName] })
+      queryClient.invalidateQueries({ queryKey: ['containerLogs', containerName] })
       void refreshDashboardResults()
     },
-    onError: (e: Error) => setMessage(e.message),
+    onError: (e: Error) => setActionError(e.message),
   })
 
   const deleteContainerMutation = useMutation({
-    mutationFn: () => api.containers.deleteContainer(result.container_info.name),
+    mutationFn: (force: boolean) => api.containers.deleteContainer(containerName, force),
     onSuccess: () => {
-      setMessage('Container deleted.')
+      setActionError(null)
+      setConfirmAction(null)
+      removeContainerResult(containerName, source, result.container_info.environment_id)
       void refreshDashboardResults()
     },
-    onError: (e: Error) => setMessage(e.message),
+    onError: (e: Error) => setActionError(e.message),
   })
 
   const deleteImageMutation = useMutation({
-    mutationFn: () => api.containers.deleteImage(result.container_info.name),
-    onSuccess: () => setMessage('Image deleted.'),
-    onError: (e: Error) => setMessage(e.message),
+    mutationFn: (force: boolean) => api.containers.deleteImage(containerName, force),
+    onSuccess: () => {
+      setActionError(null)
+      setConfirmAction(null)
+      clearScanResult(containerName)
+      queryClient.invalidateQueries({ queryKey: ['containerHistory', containerName] })
+      setNotice({ text: 'Image deleted.', tone: 'success' })
+    },
+    onError: (e: Error) => setActionError(e.message),
   })
+
+  const openConfirm = (kind: ConfirmActionKind) => {
+    setActionError(null)
+    if (kind === 'delete_container') setForceDeleteContainer(false)
+    if (kind === 'delete_image') setForceDeleteImage(false)
+    setConfirmAction(kind)
+  }
 
   const bump = result.version_diff?.bump_type
   const canUpdate = hasPermission('update_containers')
   const canRestart = hasPermission('restart_containers')
   const canScan = hasPermission('scan_containers')
   const canDelete = hasPermission('delete_containers')
-  const canViewHistory = hasPermission('manage_settings')
-  const source = result.container_info.source
+  const canViewHistory = canManageSettings
   const canViewLogs = hasPermission('view_containers') && (source === 'local' || source === 'agent')
   const isComposeManaged = !!result.container_info.compose_project && !!result.container_info.compose_service
   const showRestartBtn = canRestart && (source === 'local' || source === 'portainer' || source === 'agent')
@@ -122,13 +207,15 @@ export function ContainerRow({ result }: ContainerRowProps) {
   const tag = result.container_info.current_tag?.toLowerCase()
   const isFloatingTag = !!tag && ['latest', 'edge', 'dev', 'nightly'].includes(tag)
   const hasFloatingHint = isFloatingTag && result.comparison_basis === 'digest'
-  // No version label was available to scope the "latest tag" pick against
-  // (deployed_version falls back to the deployed tag itself, e.g. "latest").
-  // The remote version/bump badge shown is then just whatever sorted
-  // highest across the registry's full tag history, which can be an
-  // unrelated or much older release line, not a reliable comparison.
   const hasUnscopedVersionHint =
     isFloatingTag && !!result.deployed_version && result.deployed_version === result.deployed_tag
+
+  const hostLabel =
+    source === 'agent'
+      ? `agent (${result.container_info.environment_name ?? result.container_info.environment_id ?? 'remote'})`
+      : source === 'portainer'
+        ? `Portainer${result.container_info.environment_name ? ` (${result.container_info.environment_name})` : ''}`
+        : 'local Docker'
 
   const healthStatus = result.container_info.health_status
   const healthIndicator =
@@ -154,15 +241,15 @@ export function ContainerRow({ result }: ContainerRowProps) {
         )}
         <div className="min-w-0">
           <div className="truncate font-medium text-[var(--color-text-primary)]">
-            {result.container_info.name}
+            {containerName}
           </div>
           <div className="truncate text-xs text-[var(--color-text-muted)]">
             {result.container_info.image_name}
-            {result.container_info.source !== 'local' && (
+            {source !== 'local' && (
               <span className="ml-1.5 inline-flex items-center rounded border border-[var(--color-border)] px-1 py-px text-[10px]">
-                {result.container_info.source === 'agent'
+                {source === 'agent'
                   ? result.container_info.environment_name ?? 'agent'
-                  : result.container_info.source}
+                  : source}
               </span>
             )}
           </div>
@@ -219,20 +306,23 @@ export function ContainerRow({ result }: ContainerRowProps) {
       </div>
 
       <div className="col-span-3 flex flex-wrap items-center justify-end gap-1">
-        {message && <span className="text-xs text-green-400">{message}</span>}
-        <button
-          onClick={() => singleCheckMutation.mutate()}
-          disabled={singleCheckMutation.isPending}
-          className="rounded-lg p-1.5 text-[var(--color-text-muted)] hover:bg-[var(--color-border)] hover:text-[var(--color-text-primary)] transition-colors"
-          title="Check this container"
-        >
-          <RefreshCw size={14} className={singleCheckMutation.isPending ? 'animate-spin' : ''} />
-        </button>
+        {canScan && (
+          <button
+            type="button"
+            onClick={() => singleCheckMutation.mutate()}
+            disabled={singleCheckMutation.isPending || isChecking}
+            className="rounded-lg p-1.5 text-[var(--color-text-muted)] hover:bg-[var(--color-border)] hover:text-[var(--color-text-primary)] transition-colors disabled:opacity-50"
+            title="Check this container's source"
+          >
+            <RefreshCw size={14} className={singleCheckMutation.isPending ? 'animate-spin' : ''} />
+          </button>
+        )}
         {canUpdate && (
           <button
+            type="button"
             onClick={() => pinMutation.mutate()}
             disabled={pinMutation.isPending}
-            className={`rounded-lg p-1.5 transition-colors ${
+            className={`rounded-lg p-1.5 transition-colors disabled:opacity-50 ${
               status === 'PINNED'
                 ? 'text-blue-400 hover:bg-blue-400/10'
                 : 'text-[var(--color-text-muted)] hover:bg-[var(--color-border)] hover:text-[var(--color-text-primary)]'
@@ -244,9 +334,10 @@ export function ContainerRow({ result }: ContainerRowProps) {
         )}
         {canUpdate && (
           <button
+            type="button"
             onClick={() => autoUpdateMutation.mutate()}
             disabled={autoUpdateMutation.isPending}
-            className={`rounded-lg p-1.5 transition-colors ${
+            className={`rounded-lg p-1.5 transition-colors disabled:opacity-50 ${
               isAutoUpdate
                 ? 'text-[var(--color-success)] hover:bg-[var(--color-success)]/10'
                 : 'text-[var(--color-text-muted)] hover:bg-[var(--color-border)] hover:text-[var(--color-text-primary)]'
@@ -258,6 +349,7 @@ export function ContainerRow({ result }: ContainerRowProps) {
         )}
         {showUpdateBtn && (
           <button
+            type="button"
             onClick={() => setShowUpdate(true)}
             className="rounded-lg p-1.5 text-[var(--color-primary)] hover:bg-[var(--color-primary)]/10 transition-colors"
             title="Update"
@@ -265,7 +357,7 @@ export function ContainerRow({ result }: ContainerRowProps) {
             <Rocket size={14} />
           </button>
         )}
-        {canScan && <ScanButton name={result.container_info.name} />}
+        {canScan && <ScanButton name={containerName} />}
         {(showRestartBtn || showDeleteImageBtn || canDelete || canViewHistory || canViewLogs) && (
           <ActionMenu>
             {canViewLogs && (
@@ -281,7 +373,7 @@ export function ContainerRow({ result }: ContainerRowProps) {
             {showRestartBtn && (
               <ActionMenuItem
                 icon={<PowerCircle size={14} className={restartMutation.isPending ? 'animate-spin' : ''} />}
-                onClick={() => restartMutation.mutate()}
+                onClick={() => openConfirm('restart')}
                 disabled={restartMutation.isPending}
               >
                 {source === 'agent'
@@ -295,11 +387,8 @@ export function ContainerRow({ result }: ContainerRowProps) {
               <ActionMenuItem
                 icon={<ImageOff size={14} />}
                 disabled={deleteImageMutation.isPending}
-                onClick={() => {
-                  if (window.confirm(`Delete the image for '${result.container_info.name}'? This cannot be undone.`)) {
-                    deleteImageMutation.mutate()
-                  }
-                }}
+                danger
+                onClick={() => openConfirm('delete_image')}
               >
                 Delete image
               </ActionMenuItem>
@@ -309,11 +398,7 @@ export function ContainerRow({ result }: ContainerRowProps) {
                 icon={<Trash2 size={14} />}
                 disabled={deleteContainerMutation.isPending}
                 danger
-                onClick={() => {
-                  if (window.confirm(`Delete container '${result.container_info.name}'? This cannot be undone.`)) {
-                    deleteContainerMutation.mutate()
-                  }
-                }}
+                onClick={() => openConfirm('delete_container')}
               >
                 Delete container
               </ActionMenuItem>
@@ -322,24 +407,132 @@ export function ContainerRow({ result }: ContainerRowProps) {
         )}
       </div>
 
-      {showUpdate && <UpdateDialog result={result} open={showUpdate} onClose={() => setShowUpdate(false)} />}
+      {(notice || result.check_error) && (
+        <div className="col-span-12 flex items-center justify-between gap-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-panel-alt)] px-3 py-1.5 text-xs">
+          <span
+            className={
+              notice
+                ? notice.tone === 'error'
+                  ? 'text-red-400'
+                  : 'text-green-400'
+                : 'text-yellow-400'
+            }
+          >
+            {notice ? notice.text : `Check error: ${result.check_error}`}
+          </span>
+          {notice && (
+            <button
+              type="button"
+              onClick={() => setNotice(null)}
+              className="rounded p-0.5 text-[var(--color-text-dim)] hover:text-[var(--color-text-primary)]"
+              title="Dismiss"
+            >
+              <X size={12} />
+            </button>
+          )}
+        </div>
+      )}
+
+      {showUpdate && (
+        <UpdateDialog result={result} open={showUpdate} onClose={() => setShowUpdate(false)} />
+      )}
+
+      <ConfirmActionDialog
+        open={confirmAction === 'restart'}
+        title={`Restart ${containerName}`}
+        description={`Restart this container on ${hostLabel}? Active connections will be interrupted briefly.`}
+        icon={<PowerCircle size={18} className="text-[var(--color-primary)]" />}
+        details={[
+          { label: 'Container', value: containerName },
+          { label: 'Image', value: result.container_info.image_ref },
+          { label: 'Target', value: hostLabel },
+        ]}
+        confirmLabel="Restart container"
+        pendingLabel="Restarting..."
+        tone="warning"
+        isPending={restartMutation.isPending}
+        error={actionError}
+        onConfirm={() => restartMutation.mutate()}
+        onClose={() => {
+          if (!restartMutation.isPending) setConfirmAction(null)
+        }}
+      />
+
+      <ConfirmActionDialog
+        open={confirmAction === 'delete_image'}
+        title={`Delete image for ${containerName}`}
+        description="Remove the local Docker image currently associated with this container. This action cannot be undone."
+        icon={<ImageOff size={18} className="text-red-400" />}
+        details={[
+          { label: 'Container', value: containerName },
+          { label: 'Image', value: result.container_info.image_ref },
+        ]}
+        warning={
+          result.container_info.state === 'running'
+            ? 'This container is currently running; Docker will reject removal unless Force remove is enabled.'
+            : null
+        }
+        checkboxLabel="Force remove image (untag/remove even if referenced)"
+        checkboxChecked={forceDeleteImage}
+        onCheckboxChange={setForceDeleteImage}
+        confirmLabel="Delete image"
+        pendingLabel="Deleting..."
+        tone="danger"
+        isPending={deleteImageMutation.isPending}
+        error={actionError}
+        onConfirm={() => deleteImageMutation.mutate(forceDeleteImage)}
+        onClose={() => {
+          if (!deleteImageMutation.isPending) setConfirmAction(null)
+        }}
+      />
+
+      <ConfirmActionDialog
+        open={confirmAction === 'delete_container'}
+        title={`Delete container ${containerName}`}
+        description={`Permanently delete this container from ${hostLabel}. Non-volume container filesystem data will be lost.`}
+        icon={<Trash2 size={18} className="text-red-400" />}
+        details={[
+          { label: 'Container', value: containerName },
+          { label: 'Image', value: result.container_info.image_ref },
+          { label: 'Target', value: hostLabel },
+          { label: 'State', value: result.container_info.state ?? 'unknown' },
+        ]}
+        warning={
+          result.container_info.state === 'running'
+            ? 'This container is currently running. Stop it first or check Force remove below.'
+            : 'This action cannot be undone.'
+        }
+        checkboxLabel="Force remove (stop running container immediately)"
+        checkboxChecked={forceDeleteContainer}
+        onCheckboxChange={setForceDeleteContainer}
+        confirmLabel="Delete container"
+        pendingLabel="Deleting..."
+        tone="danger"
+        isPending={deleteContainerMutation.isPending}
+        error={actionError}
+        onConfirm={() => deleteContainerMutation.mutate(forceDeleteContainer)}
+        onClose={() => {
+          if (!deleteContainerMutation.isPending) setConfirmAction(null)
+        }}
+      />
+
       {isScanOpen && scanResult && (
         <div className="col-span-12">
           <ScanResultsPanel
             result={scanResult}
-            name={result.container_info.name}
+            name={containerName}
             onClose={() => setExpandedScan(null)}
           />
         </div>
       )}
       {showHistory && (
         <div className="col-span-12">
-          <HistoryPanel name={result.container_info.name} onClose={() => setShowHistory(false)} />
+          <HistoryPanel name={containerName} onClose={() => setShowHistory(false)} />
         </div>
       )}
       {showLogs && (
         <div className="col-span-12">
-          <LogsPanel name={result.container_info.name} onClose={() => setShowLogs(false)} />
+          <LogsPanel name={containerName} onClose={() => setShowLogs(false)} />
         </div>
       )}
     </div>

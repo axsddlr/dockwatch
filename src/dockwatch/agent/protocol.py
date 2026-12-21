@@ -62,7 +62,7 @@ def deserialize_container_info(payload: dict) -> ContainerInfo:
         namespace=str(payload.get("namespace") or ""),
         image_name=str(payload.get("image_name") or ""),
         current_tag=str(payload.get("current_tag") or ""),
-        labels=dict(payload.get("labels") or {}),
+        labels=_opt_labels(payload.get("labels")),
         version_label=_opt_str(payload.get("version_label")),
         compose_image_digest=_opt_str(payload.get("compose_image_digest")),
         repo_digest=_opt_str(payload.get("repo_digest")),
@@ -90,7 +90,23 @@ def _opt_str(value: object) -> str | None:
 def _opt_bool(value: object) -> bool | None:
     if value is None:
         return None
-    return bool(value)
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered in ("true", "1", "yes"):
+            return True
+        if lowered in ("false", "0", "no", ""):
+            return False
+    return None
+
+
+def _opt_labels(value: object) -> dict[str, str]:
+    if not isinstance(value, dict):
+        return {}
+    return {str(key): str(item) for key, item in value.items()}
 
 
 def _opt_int(value: object) -> int | None:

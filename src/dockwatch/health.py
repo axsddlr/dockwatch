@@ -95,7 +95,7 @@ def _parse_ts(value: str | None) -> datetime | None:
 
 def _is_actionable(sample: HealthSample, policy: HealthPolicy) -> bool:
     """Whether the sample's condition is one we act on (restart-wise)."""
-    if sample.health_status == "unhealthy":
+    if sample.state == "running" and sample.health_status == "unhealthy":
         return True
     return not policy.restart_unhealthy_only and sample.state == "exited"
 

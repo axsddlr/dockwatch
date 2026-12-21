@@ -701,6 +701,102 @@ def _plain_plan(**kwargs) -> UpdatePlan:
 
 
 class HookInsertionTests(unittest.TestCase):
+    def test_plain_target_uses_new_version(self):
+        plan = build_update_plan(_result(), DockwatchConfig())
+        self.assertEqual(plan.image_ref, "nginx:1.1.0")
+
+    def test_backup_collision_preserves_both_containers(self):
+        original = _FakeContainer("web", "abcdef123456")
+        client = _FakeClient(original)
+        unrelated = MagicMock()
+        with patch.object(client.containers, "get", side_effect=[original, unrelated]):
+            result = _execute_plain_update_with_client(_plain_plan(), client)
+        self.assertFalse(result.success)
+        unrelated.remove.assert_not_called()
+        self.assertEqual(client.images.pulled, [])
+        self.assertTrue(original.attrs["State"]["Running"])
+        self.assertIsNone(original.renamed_to)
+
+    def test_unsafe_recreates_blocked_before_pull(self):
+        for host, mounts in [
+            ({"AutoRemove": True}, []), ({"Mounts": [{"Type": "bind"}]}, []),
+            ({}, [{"Type": "volume", "Name": "anonymous", "Destination": "/data"}]),
+        ]:
+            original = _FakeContainer("web", "abcdef123456")
+            original.attrs.update(HostConfig=host, Mounts=mounts)
+            client = _FakeClient(original)
+            self.assertFalse(_execute_plain_update_with_client(_plain_plan(), client).success)
+            self.assertEqual(client.images.pulled, [])
+            self.assertTrue(original.attrs["State"]["Running"])
+
+    def test_network_failure_releases_new_id_before_restore(self):
+        original = _FakeContainer("web", "abcdef123456")
+        original.attrs["NetworkSettings"]["Networks"] = {"primary": {}, "secondary": {}}
+        client = _FakeClient(original)
+        client.api.remove_container = MagicMock()
+        client.api.create_networking_config = MagicMock(return_value={})
+        with patch.object(client.networks, "get", side_effect=DockerException("missing network")):
+            result = _execute_plain_update_with_client(_plain_plan(), client)
+        self.assertFalse(result.success)
+        client.api.remove_container.assert_called_once_with(client.replacement.id, force=False)
+        self.assertTrue(original.attrs["State"]["Running"])
+
+    def test_failed_backup_rename_restarts_original_without_self_rename(self):
+        original = _FakeContainer("web", "abcdef123456")
+        original.attrs["Name"] = "/web"
+        with patch.object(original, "rename", side_effect=DockerException("name taken")) as rename:
+            result = _execute_plain_update_with_client(_plain_plan(), _FakeClient(original))
+        self.assertFalse(result.success)
+        rename.assert_called_once_with("web-dockwatch-backup")
+        self.assertTrue(original.attrs["State"]["Running"])
+
+    def test_failed_replacement_removal_never_starts_second_writer(self):
+        original = _FakeContainer("web", "abcdef123456", fail_remove=True)
+        client = _FakeClient(original, _FakeContainer("new", "123456abcdef", fail_remove=True))
+        with patch.object(client.replacement, "reload", side_effect=DockerException("inspect failed")):
+            result = _execute_plain_update_with_client(_plain_plan(), client)
+        self.assertFalse(result.success)
+        self.assertFalse(original.attrs["State"]["Running"])
+        self.assertIn("CRITICAL", result.rollback_message)
+
+    def test_delete_timeout_never_rolls_back_even_when_backup_still_visible(self):
+        from requests.exceptions import ReadTimeout
+
+        for inspection in (None, ReadTimeout()):
+            original = _FakeContainer("web", "abcdef123456")
+            client = _FakeClient(original)
+            with patch.object(original, "remove", side_effect=ReadTimeout()) as delete, patch.object(
+                original, "reload", side_effect=inspection
+            ):
+                result = _execute_plain_update_with_client(_plain_plan(), client)
+            delete.assert_called_once()
+            self.assertFalse(result.success)
+            self.assertFalse(client.replacement.removed)
+            self.assertTrue(client.replacement.attrs["State"]["Running"])
+
+    def test_uncertain_backup_removal_retains_running_replacement(self):
+        original = _FakeContainer("web", "abcdef123456", fail_remove=True)
+        client = _FakeClient(original)
+        with patch.object(original, "reload", side_effect=NotFound("gone")):
+            result = _execute_plain_update_with_client(_plain_plan(), client)
+        self.assertFalse(result.success)
+        self.assertFalse(client.replacement.removed)
+        self.assertTrue(client.replacement.attrs["State"]["Running"])
+
+    def test_post_hook_exception_does_not_destroy_committed_replacement(self):
+        client = _FakeClient(_FakeContainer("web", "abcdef123456"))
+
+        def runner(phase, info):
+            if phase == HookPhase.POST_UPDATE:
+                raise DockerException("hook failed")
+            return HookOutcome([])
+
+        result = _execute_plain_update_with_client(_plain_plan(), client, hook_runner=runner)
+        self.assertTrue(result.success)
+        self.assertTrue(client.original.removed)
+        self.assertFalse(client.replacement.removed)
+        self.assertTrue(any("hook failed" in item for item in result.details))
+
     def test_hook_phases_fire_at_the_right_points(self) -> None:
         events: list[str] = []
         original = _FakeContainer("web", "abcdef123456", running=True, events=events)
@@ -778,7 +874,8 @@ class HookInsertionTests(unittest.TestCase):
             calls.append(phase)
             return HookOutcome([])
 
-        result = _execute_plain_update_with_client(plan, client, hook_runner=runner)
+        with patch.object(client.replacement, "reload", side_effect=[DockerException("inspect failed"), None]):
+            result = _execute_plain_update_with_client(plan, client, hook_runner=runner)
 
         self.assertFalse(result.success)
         self.assertEqual(

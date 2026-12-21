@@ -166,12 +166,11 @@ def _replace_ref_tag(image_ref: str, new_tag: str) -> str:
 
 
 def _agent_target_ref(info: ContainerInfo, result: UpdateResult) -> str:
-    """The image ref an agent should pull/recreate with.
+    """The image ref a plain container or agent should pull/recreate with.
 
     Floating tags keep their ref (re-pull fetches the new digest); pinned
     tags are rebuilt with the remote tag so the agent actually switches
-    versions (unlike the local plain path, which can only re-pull the
-    deployed ref).
+    versions.
     """
     remote_tag = result.remote_tag or result.latest_tag
     if (
@@ -328,7 +327,7 @@ def build_update_plan(result: UpdateResult, config: DockwatchConfig) -> UpdatePl
         source=info.source,
         mode="plain",
         allowed=True,
-        image_ref=info.image_ref,
+        image_ref=_agent_target_ref(info, result),
         deployed_display=deployed_display_result(result),
         remote_display=remote_display(result),
         labels=info.labels,
@@ -576,12 +575,23 @@ def _create_replacement_container(container: Container, client: docker.DockerCli
         working_dir=config.get("WorkingDir") or None,
         **({"healthcheck": healthcheck} if (healthcheck := config.get("Healthcheck")) is not None else {}),
     )
-    new_container = client.containers.get(created["Id"])
-    for network_name, aliases in extra_networks:
-        network = client.networks.get(network_name)
-        kwargs = {"aliases": aliases} if aliases else {}
-        network.connect(new_container, **kwargs)
-    return new_container
+    # Hand failures back to rollback only after releasing the name. The
+    # caller has no replacement handle until this function returns.
+    try:
+        new_container = client.containers.get(created["Id"])
+        for network_name, aliases in extra_networks:
+            network = client.networks.get(network_name)
+            kwargs = {"aliases": aliases} if aliases else {}
+            network.connect(new_container, **kwargs)
+        return new_container
+    except Exception:
+        try:
+            client.api.remove_container(created["Id"], force=False)
+        except docker.errors.NotFound:
+            pass
+        except DockerException as exc:
+            raise UpdateExecutionError(f"failed to remove incomplete replacement: {exc}") from exc
+        raise
 
 
 HookRunner = Callable[[HookPhase, ContainerInfo], HookOutcome]
@@ -709,7 +719,10 @@ def _rollback_plain_update(
             except DockerException:
                 replacement_running = False
             if replacement_running:
-                details.extend(_format_hook_outcome(hook_runner(HookPhase.PRE_ROLLBACK, info)))
+                try:
+                    details.extend(_format_hook_outcome(hook_runner(HookPhase.PRE_ROLLBACK, info)))
+                except Exception:  # noqa: BLE001 - hooks must never prevent recovery
+                    details.append("pre-rollback hook failed during recovery")
             elif config is not None:
                 details.extend(_format_hook_outcome(
                     skipped_phase(HookPhase.PRE_ROLLBACK, info, config, reason="failed replacement container is not running")
@@ -733,15 +746,13 @@ def _rollback_plain_update(
     except DockerException:
         pass
     if replacement_still_holds_name:
-        rollback_details.append(
-            f"skipped restoring original container name '{original_name}' "
-            "because the replacement still holds it"
-        )
-    else:
-        try:
+        # Starting another writer against the same volumes risks corruption.
+        return "; ".join(rollback_details + ["skipped restoring original while replacement may be running"])
+    try:
+        if original.attrs.get("Name", "").lstrip("/") != original_name:
             original.rename(original_name)
-        except DockerException as exc:
-            rollback_details.append(f"failed to restore original name: {exc}")
+    except DockerException as exc:
+        return "; ".join(rollback_details + [f"failed to restore original name: {exc}"])
     if original_was_running:
         try:
             original.start()
@@ -749,7 +760,10 @@ def _rollback_plain_update(
         except DockerException as exc:
             rollback_details.append(f"failed to restart original container: {exc}")
     if hook_runner is not None and info is not None:
-        details.extend(_format_hook_outcome(hook_runner(HookPhase.POST_ROLLBACK, info)))
+        try:
+            details.extend(_format_hook_outcome(hook_runner(HookPhase.POST_ROLLBACK, info)))
+        except Exception:  # noqa: BLE001 - report the rollback even if its audit fails
+            details.append("post-rollback hook failed during recovery")
     return "; ".join(rollback_details) or "rollback attempted"
 
 
@@ -789,6 +803,19 @@ def _execute_plain_update_with_client(
             f"container ID mismatch: plan expected {plan_id}, found {found_id}",
         )
 
+    host = container.attrs.get("HostConfig") or {}
+    if host.get("AutoRemove"):
+        return UpdateExecutionResult(False, "plain", "auto-remove would destroy the original on stop")
+    if host.get("Mounts") or host.get("VolumesFrom") or host.get("Tmpfs"):
+        return UpdateExecutionResult(False, "plain", "cannot safely recreate advanced mounts")
+    for mount in container.attrs.get("Mounts") or []:
+        if mount.get("Type") == "volume" and not any(
+            bind.startswith(f"{mount.get('Name')}:{mount.get('Destination')}:")
+            or bind == f"{mount.get('Name')}:{mount.get('Destination')}"
+            for bind in host.get("Binds") or []
+        ):
+            return UpdateExecutionResult(False, "plain", "cannot safely reconnect an anonymous volume")
+
     state = (container.attrs.get("State", {}) or {})
     was_running = bool(state.get("Running"))
     backup_name = f"{plan.container_name}-dockwatch-backup"
@@ -796,26 +823,21 @@ def _execute_plain_update_with_client(
     info = _hook_info(plan) if hook_runner is not None else None
     details: list[str] = []
 
+    # A matching name proves neither ownership nor that a backup is disposable.
+    try:
+        client.containers.get(backup_name)
+    except docker.errors.NotFound:
+        pass
+    except DockerException as exc:
+        return UpdateExecutionResult(False, "plain", f"cannot check backup name: {exc}", details=details)
+    else:
+        return UpdateExecutionResult(False, "plain", f"backup name already occupied: {backup_name}", details=details)
+
     try:
         client.images.pull(plan.image_ref)
     except DockerException as exc:
         return UpdateExecutionResult(False, "plain", f"image pull failed: {exc}")
     details.append(f"pulled {plan.image_ref}")
-
-    # Clear a stale leftover from a previous failed attempt: a container that
-    # still owns the backup name but is not the one being updated. Without
-    # this, retrying a failed plain update fails with a name-conflict 409.
-    try:
-        stale = client.containers.get(backup_name)
-        if stale.id != container.id:
-            stale.remove(force=True)
-    except docker.errors.NotFound:
-        pass
-    except DockerException as exc:
-        _logger.warning(
-            "failed to remove stale backup container '%s' before update of '%s': %s",
-            backup_name, plan.container_name, exc,
-        )
 
     if hook_runner is not None:
         pre_update = hook_runner(HookPhase.PRE_UPDATE, info)
@@ -844,16 +866,15 @@ def _execute_plain_update_with_client(
             new_state = replacement.attrs.get("State", {}) or {}
             if not bool(new_state.get("Running")):
                 raise UpdateExecutionError("replacement container did not reach running state")
-        container.remove(force=True)
-        if hook_runner is not None:
-            details.extend(_format_hook_outcome(hook_runner(HookPhase.POST_UPDATE, info)))
-        return UpdateExecutionResult(
-            True,
-            "plain",
-            f"updated '{plan.container_name}' via recreate",
-            details=details,
-        )
-    except (DockerException, UpdateExecutionError) as exc:
+        try:
+            container.remove(force=False)
+        except Exception:  # noqa: BLE001 - a lost response may hide a successful removal
+            # Even a successful inspect can race a pending delete.
+            return UpdateExecutionResult(
+                False, "plain", "backup removal uncertain; replacement retained for manual verification",
+                details=details,
+            )
+    except Exception as exc:  # noqa: BLE001 - recover after any recreate failure
         rollback = _rollback_plain_update(
             original=container,
             original_was_running=was_running,
@@ -871,6 +892,16 @@ def _execute_plain_update_with_client(
             details=details,
             rollback_message=rollback,
         )
+
+    # The backup no longer exists. A failed hook cannot safely trigger rollback.
+    if hook_runner is not None:
+        try:
+            details.extend(_format_hook_outcome(hook_runner(HookPhase.POST_UPDATE, info)))
+        except Exception:  # noqa: BLE001 - committed replacement must survive audit errors
+            details.append("post-update hook failed after replacement committed")
+    return UpdateExecutionResult(
+        True, "plain", f"updated '{plan.container_name}' via recreate", details=details,
+    )
 
 
 def _compose_command(project: ComposeProjectConfig, *args: str) -> list[str]:

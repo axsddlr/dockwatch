@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import { useState } from 'react'
 import { Send, Save } from 'lucide-react'
 import { useTestNotification } from '../../hooks/useSettings'
 
@@ -6,15 +6,22 @@ interface SettingsActionsProps {
   onSave: () => void
   saving: boolean
   saveMessage: string | null
+  saveError?: boolean
 }
 
-export function SettingsActions({ onSave, saving, saveMessage }: SettingsActionsProps) {
+export function SettingsActions({
+  onSave,
+  saving,
+  saveMessage,
+  saveError = false,
+}: SettingsActionsProps) {
   const testMutation = useTestNotification()
-  const [testResult, setTestResult] = useState<string | null>(null)
+  const [testStatus, setTestStatus] = useState<{ text: string; isError: boolean } | null>(null)
 
   return (
     <div className="flex flex-wrap items-center gap-3">
       <button
+        type="button"
         onClick={onSave}
         disabled={saving}
         className="inline-flex items-center gap-2 rounded-lg bg-[var(--color-primary)] px-4 py-2 text-sm font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-50"
@@ -24,13 +31,17 @@ export function SettingsActions({ onSave, saving, saveMessage }: SettingsActions
       </button>
 
       <button
+        type="button"
         onClick={async () => {
-          setTestResult(null)
+          setTestStatus(null)
           try {
             await testMutation.mutateAsync()
-            setTestResult('Test notification sent.')
+            setTestStatus({ text: 'Test notification sent.', isError: false })
           } catch (e) {
-            setTestResult(e instanceof Error ? e.message : 'Failed')
+            setTestStatus({
+              text: e instanceof Error ? e.message : 'Test notification failed.',
+              isError: true,
+            })
           }
         }}
         disabled={testMutation.isPending}
@@ -41,13 +52,13 @@ export function SettingsActions({ onSave, saving, saveMessage }: SettingsActions
       </button>
 
       {saveMessage && (
-        <span className={`text-xs ${saveMessage.includes('Failed') || saveMessage.includes('Error') ? 'text-red-400' : 'text-green-400'}`}>
+        <span className={`text-xs ${saveError ? 'text-red-400' : 'text-green-400'}`}>
           {saveMessage}
         </span>
       )}
-      {testResult && (
-        <span className={`text-xs ${testResult.includes('Failed') || testResult.includes('error') ? 'text-red-400' : 'text-green-400'}`}>
-          {testResult}
+      {testStatus && (
+        <span className={`text-xs ${testStatus.isError ? 'text-red-400' : 'text-green-400'}`}>
+          {testStatus.text}
         </span>
       )}
     </div>

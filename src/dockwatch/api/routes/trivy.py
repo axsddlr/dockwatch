@@ -72,7 +72,7 @@ async def run_scan(name: str) -> Any:
     if not config.trivy.enabled:
         raise HTTPException(status_code=422, detail="Trivy scanning is not enabled. Set trivy.enabled=true in config.")
 
-    image_id = get_image_id(name)
+    image_id = await asyncio.to_thread(get_image_id, name)
     if not image_id:
         raise HTTPException(status_code=404, detail="Container not found or not running.")
 
@@ -90,20 +90,29 @@ async def run_scan(name: str) -> Any:
     await manager.broadcast("scan_started", {"name": name})
 
     task = _inflight_scans.get(image_id)
-    if task is None:
-        task = asyncio.ensure_future(scan_image(image_ref, config.trivy))
+    if task is None or task.done():
+        async def _run_scan_task():
+            try:
+                return await scan_image(image_ref, config.trivy)
+            finally:
+                if _inflight_scans.get(image_id) is asyncio.current_task():
+                    _inflight_scans.pop(image_id, None)
+
+        task = asyncio.create_task(_run_scan_task())
         _inflight_scans[image_id] = task
-        try:
-            result = await task
-        except TrivyNotFoundError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
-        finally:
-            _inflight_scans.pop(image_id, None)
-    else:
-        try:
-            result = await task
-        except TrivyNotFoundError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+        def _consume_result(done: asyncio.Task) -> None:
+            if not done.cancelled():
+                done.exception()
+
+        task.add_done_callback(_consume_result)
+    try:
+        # Shield the shared scan from a disconnecting/cancelled HTTP request so
+        # other waiters keep sharing it and the registry entry is removed only
+        # when the scan itself finishes.
+        result = await asyncio.shield(task)
+    except TrivyNotFoundError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     if image_id and not result.error:
         store.trivy_cache_put(image_id, result)

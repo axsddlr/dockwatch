@@ -24,27 +24,51 @@ export function PruneDialog({ open, onClose }: { open: boolean; onClose: () => v
   const previewQuery = usePrunePreview(open)
   const runMutation = useRunPrune()
 
-  // Clear any previous run result when the dialog is reopened.
   const resetRun = runMutation.reset
   useEffect(() => {
     if (open) resetRun()
   }, [open, resetRun])
 
+  useEffect(() => {
+    if (!open) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !runMutation.isPending) {
+        onClose()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [open, runMutation.isPending, onClose])
+
   if (!open) return null
 
   const preview = previewQuery.data?.preview ?? null
+  const failedRemovals = runMutation.data?.failed ?? []
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm">
-      <div className="w-full max-w-2xl rounded-xl border border-[var(--color-border-strong)] bg-[var(--color-bg-panel)] p-6 shadow-[0_8px_30px_rgba(0,0,0,0.35)]">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Prune images"
+      onClick={() => {
+        if (!runMutation.isPending) onClose()
+      }}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-4 backdrop-blur-sm"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-2xl rounded-xl border border-[var(--color-border-strong)] bg-[var(--color-bg-panel)] p-6 shadow-[0_8px_30px_rgba(0,0,0,0.35)]"
+      >
         <div className="flex items-start justify-between">
           <div className="flex items-center gap-2">
             <Trash2 size={18} className="text-[var(--color-primary)]" />
             <h3 className="text-base font-semibold text-[var(--color-text-primary)]">Prune images</h3>
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className="rounded-lg p-1 text-[var(--color-text-muted)] hover:bg-[var(--color-border)] hover:text-[var(--color-text-primary)]"
+            disabled={runMutation.isPending}
+            className="rounded-lg p-1 text-[var(--color-text-muted)] hover:bg-[var(--color-border)] hover:text-[var(--color-text-primary)] disabled:opacity-50"
           >
             <X size={16} />
           </button>
@@ -65,7 +89,7 @@ export function PruneDialog({ open, onClose }: { open: boolean; onClose: () => v
             <>
               <div className="flex items-center justify-between rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-input)] px-3 py-2 text-sm">
                 <span className="text-[var(--color-text-muted)]">
-                  {preview.candidates.length} image(s) eligible ({preview.mode})
+                  {preview.candidates.length} image(s) eligible ({preview.mode}, keep {preview.keep_recent}/repo)
                 </span>
                 <span className="font-mono text-[var(--color-text-primary)]">
                   {formatBytes(preview.estimated_bytes)} reclaimable
@@ -111,31 +135,56 @@ export function PruneDialog({ open, onClose }: { open: boolean; onClose: () => v
 
           {runMutation.isError && (
             <div className="flex items-center gap-2 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-sm text-red-400">
-              <AlertTriangle size={14} />
-              {runMutation.error instanceof Error ? runMutation.error.message : 'Prune failed'}
+              <AlertTriangle size={14} className="shrink-0" />
+              <span>{runMutation.error instanceof Error ? runMutation.error.message : 'Prune failed'}</span>
             </div>
           )}
 
           {runMutation.isSuccess && (
-            <div className="rounded-lg border border-green-500/30 bg-green-500/10 px-3 py-2 text-sm text-green-400">
-              Removed {runMutation.data.removed.length} image(s), reclaimed{' '}
-              {formatBytes(runMutation.data.reclaimed_bytes)}.
+            <div className="space-y-2">
+              <div
+                className={`rounded-lg border px-3 py-2 text-sm ${
+                  failedRemovals.length > 0
+                    ? 'border-yellow-500/30 bg-yellow-500/10 text-yellow-300'
+                    : 'border-green-500/30 bg-green-500/10 text-green-400'
+                }`}
+              >
+                Removed {runMutation.data.removed.length} image(s), reclaimed{' '}
+                {formatBytes(runMutation.data.reclaimed_bytes)}
+                {failedRemovals.length > 0 ? ` (${failedRemovals.length} failed).` : '.'}
+              </div>
+
+              {failedRemovals.length > 0 && (
+                <div className="max-h-32 space-y-1 overflow-y-auto rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-400">
+                  {failedRemovals.map(([target, errMsg], idx) => (
+                    <div key={`${target}-${idx}`} className="flex items-start gap-2">
+                      <AlertTriangle size={12} className="mt-0.5 shrink-0" />
+                      <span className="break-words">
+                        <span className="font-mono">{shortId(target)}</span>: {errMsg}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
         </div>
 
         <div className="mt-5 flex justify-end gap-2">
           <button
+            type="button"
             onClick={onClose}
-            className="rounded-lg border border-[var(--color-border)] px-4 py-2 text-sm font-medium text-[var(--color-text-muted)] hover:bg-[var(--color-border)] transition-colors"
+            disabled={runMutation.isPending}
+            className="rounded-lg border border-[var(--color-border)] px-4 py-2 text-sm font-medium text-[var(--color-text-muted)] hover:bg-[var(--color-border)] transition-colors disabled:opacity-50"
           >
             {runMutation.isSuccess ? 'Done' : 'Cancel'}
           </button>
           {!runMutation.isSuccess && (
             <button
+              type="button"
               onClick={() => runMutation.mutate(undefined)}
               disabled={runMutation.isPending || previewQuery.isLoading || (preview?.candidates.length ?? 0) === 0}
-              className="rounded-lg bg-[var(--color-primary)] px-4 py-2 text-sm font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+              className="rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-red-500 disabled:opacity-50"
             >
               {runMutation.isPending ? 'Pruning...' : `Prune ${preview?.candidates.length ?? 0} image(s)`}
             </button>

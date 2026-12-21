@@ -2,6 +2,7 @@ import { Component, type ErrorInfo, type ReactNode } from 'react'
 
 interface Props {
   children: ReactNode
+  resetKey?: string
   fallback?: (error: Error, reset: () => void) => ReactNode
 }
 
@@ -14,6 +15,12 @@ export class ErrorBoundary extends Component<Props, State> {
 
   static getDerivedStateFromError(error: Error): State {
     return { error }
+  }
+
+  componentDidUpdate(prevProps: Props) {
+    if (this.state.error && prevProps.resetKey !== this.props.resetKey) {
+      this.setState({ error: null })
+    }
   }
 
   componentDidCatch(error: Error, info: ErrorInfo) {
@@ -31,6 +38,7 @@ export class ErrorBoundary extends Component<Props, State> {
           <p className="font-medium">Something went wrong rendering this content.</p>
           <p className="mt-1 text-xs text-red-400/80">{error.message}</p>
           <button
+            type="button"
             onClick={this.reset}
             className="mt-2 rounded-lg border border-red-500/30 px-3 py-1 text-xs font-medium hover:bg-red-500/10"
           >

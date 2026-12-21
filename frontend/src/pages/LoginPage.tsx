@@ -13,7 +13,16 @@ export function LoginPage() {
   const [registerEnabled, setRegisterEnabled] = useState(false)
 
   useEffect(() => {
-    api.auth.registrationEnabled().then((r) => setRegisterEnabled(r.enabled)).catch(() => {})
+    let cancelled = false
+    api.auth
+      .registrationEnabled()
+      .then((r) => {
+        if (!cancelled) setRegisterEnabled(r.enabled)
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
   }, [])
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -23,7 +32,9 @@ export function LoginPage() {
     try {
       await api.auth.login(username, password)
       const params = new URLSearchParams(location.search)
-      navigate(params.get('next') || '/', { replace: true })
+      const rawNext = params.get('next')
+      const safeNext = rawNext && rawNext.startsWith('/') && !rawNext.startsWith('//') ? rawNext : '/'
+      navigate(safeNext, { replace: true })
     } catch (e) {
       if (e instanceof ApiError) {
         if (e.status === 401) setError('Invalid username or password.')

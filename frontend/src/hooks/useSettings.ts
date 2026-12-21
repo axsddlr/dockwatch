@@ -1,11 +1,12 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { api } from '../api/client'
 
-export function useSettings() {
+export function useSettings(enabled = true) {
   return useQuery({
     queryKey: ['settings'],
     queryFn: () => api.settings.get(),
     staleTime: 30_000,
+    enabled,
   })
 }
 

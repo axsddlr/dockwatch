@@ -16,8 +16,11 @@ router = APIRouter()
 
 
 class ConnectionManager:
-    def __init__(self) -> None:
+    def __init__(self, send_timeout: float = 5.0) -> None:
         self.active: list[WebSocket] = []
+        # A single stalled/backpressured socket must not block every broadcast
+        # (and therefore health/prune/check scheduling) indefinitely.
+        self.send_timeout = max(0.01, float(send_timeout))
 
     async def connect(self, websocket: WebSocket) -> None:
         await websocket.accept()
@@ -31,11 +34,20 @@ class ConnectionManager:
         message = json.dumps({"type": type_, "payload": payload})
         targets = list(self.active)
         results = await asyncio.gather(
-            *[self._send(ws, message) for ws in targets],
+            *[self._send_with_timeout(ws, message) for ws in targets],
             return_exceptions=True,
         )
         dead_ids = {id(ws) for ws, r in zip(targets, results) if isinstance(r, Exception)}
+        evicted = [ws for ws in self.active if id(ws) in dead_ids]
         self.active = [ws for ws in self.active if id(ws) not in dead_ids]
+
+        await asyncio.gather(
+            *(asyncio.wait_for(ws.close(code=1011), self.send_timeout) for ws in evicted),
+            return_exceptions=True,
+        )
+
+    async def _send_with_timeout(self, websocket: WebSocket, message: str) -> None:
+        await asyncio.wait_for(self._send(websocket, message), timeout=self.send_timeout)
 
     async def _send(self, websocket: WebSocket, message: str) -> None:
         await websocket.send_text(message)

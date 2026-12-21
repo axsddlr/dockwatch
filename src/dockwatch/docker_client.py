@@ -637,19 +637,18 @@ def in_use_image_ids() -> set[str]:
     """Return the image id of every container (running *or* stopped).
 
     Normalization matches :func:`list_images`: both keep the ``sha256:``
-    prefix Docker reports, so an id returned here compares directly against
-    ``ImageInfo.image_id``. A container whose image has already been removed
-    (so ``container.image`` resolves to ``None`` or fails) contributes nothing,
-    because it cannot be using an image that is itself missing.
+    prefix Docker reports. Prefer the inspected ID to a second image lookup.
+    Propagate daemon errors rather than planning from incomplete usage data.
     """
     client = get_docker_client()
     try:
         ids: set[str] = set()
         for container in client.containers.list(all=True):
-            try:
-                image = container.image
-            except DockerException:
+            inspected = getattr(container, "attrs", {}).get("Image")
+            if inspected:
+                ids.add(str(inspected))
                 continue
+            image = container.image
             if image is None:
                 continue
             image_id = image.id

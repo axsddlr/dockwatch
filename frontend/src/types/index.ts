@@ -225,8 +225,18 @@ export interface RoleRecord {
 
 export interface UpdateHistoryEntry {
   id: number
-  action: 'update' | 'rollback' | 'restart' | 'digest_drift_detected' | 'health_restart' | 'hook' | 'prune_images'
-  source: 'local' | 'portainer'
+  action:
+    | 'update'
+    | 'rollback'
+    | 'restart'
+    | 'delete_container'
+    | 'delete_image'
+    | 'digest_drift_detected'
+    | 'health_restart'
+    | 'hook'
+    | 'prune_images'
+    | (string & {})
+  source: 'local' | 'portainer' | 'agent' | (string & {})
   environment_id: string | null
   old_tag: string | null
   new_tag: string | null
@@ -264,7 +274,7 @@ export type ContainerStatus =
   | 'ERROR'
 
 export function deriveStatus(r: UpdateResult): ContainerStatus {
-  if (r.status === 'PINNED' || r.container_info.pinned_override) return 'PINNED'
+  if (r.status === 'PINNED' || r.container_info?.pinned_override) return 'PINNED'
   if (r.status === 'LOCAL') return 'LOCAL'
   if (r.check_error) return 'ERROR'
   if (r.is_outdated === true) return 'OUTDATED'

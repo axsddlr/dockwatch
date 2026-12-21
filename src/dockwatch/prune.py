@@ -21,7 +21,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 from . import docker_client
-from .config import DockwatchConfig
+from .config import VALID_PRUNE_MODES, DockwatchConfig
 from .db import ManifestStore
 from .docker_client import ImageInfo
 from .integrations import AgentClient, AgentError
@@ -124,6 +124,10 @@ def plan_prune(
 
     The result is independent of the order of an image's ``repo_tags``.
     """
+    if mode not in VALID_PRUNE_MODES:
+        raise ValueError("unsupported prune mode")
+    if type(keep_recent) is not int or keep_recent < 0:
+        raise ValueError("keep_recent must be a nonnegative integer")
     remaining = [image for image in images if image.image_id not in in_use_ids]
 
     # Assign every image to every repository named in its repo_tags.

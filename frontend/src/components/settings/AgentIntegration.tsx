@@ -52,7 +52,9 @@ export function AgentIntegration({
 }) {
   const testMutation = useTestAgent()
   const generateTokenMutation = useGenerateAgentToken()
-  const [testResults, setTestResults] = useState<Record<string, string>>({})
+  const [testResults, setTestResults] = useState<
+    Record<number, { text: string; tone: 'info' | 'success' | 'error' }>
+  >({})
   const [savingIndex, setSavingIndex] = useState<number | null>(null)
 
   const update = (index: number, patch: Partial<AgentConfig>) => {
@@ -64,6 +66,15 @@ export function AgentIntegration({
   }
 
   const removeAgent = (index: number) => {
+    setTestResults((prev) => {
+      const next: Record<number, { text: string; tone: 'info' | 'success' | 'error' }> = {}
+      for (const [k, v] of Object.entries(prev)) {
+        const num = Number(k)
+        if (num < index) next[num] = v
+        else if (num > index) next[num - 1] = v
+      }
+      return next
+    })
     onChange(agents.filter((_, i) => i !== index))
   }
 
@@ -128,9 +139,20 @@ export function AgentIntegration({
                 className="w-full rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-input)] px-3 py-2 text-sm text-[var(--color-text-primary)] placeholder-[var(--color-text-dim)] focus:border-[var(--color-primary)] focus:outline-none"
               />
               <button
+                type="button"
                 onClick={async () => {
-                  const res = await generateTokenMutation.mutateAsync()
-                  update(index, { token: res.token })
+                  try {
+                    const res = await generateTokenMutation.mutateAsync()
+                    update(index, { token: res.token })
+                  } catch (e) {
+                    setTestResults((prev) => ({
+                      ...prev,
+                      [index]: {
+                        text: e instanceof Error ? e.message : 'Failed to generate token.',
+                        tone: 'error',
+                      },
+                    }))
+                  }
                 }}
                 disabled={generateTokenMutation.isPending}
                 className="shrink-0 rounded-lg border border-[var(--color-border)] px-3 py-1.5 text-xs font-medium text-[var(--color-text-muted)] hover:bg-[var(--color-border)] transition-colors disabled:opacity-50"
@@ -166,18 +188,28 @@ export function AgentIntegration({
 
           <div className="flex items-center gap-3">
             <button
+              type="button"
               onClick={async () => {
                 const runTest = async () => {
-                  setTestResults((prev) => ({ ...prev, [index]: 'Testing...' }))
+                  setTestResults((prev) => ({
+                    ...prev,
+                    [index]: { text: 'Testing...', tone: 'info' },
+                  }))
                   try {
                     const res = await testMutation.mutateAsync({ name: agent.name })
                     setTestResults((prev) => ({
                       ...prev,
-                      [index]: `Connected. ${res.containers} container(s) found.`,
+                      [index]: {
+                        text: `Connected. ${res.containers} container(s) found.`,
+                        tone: 'success',
+                      },
                     }))
                   } catch (e) {
                     const message = e instanceof Error ? e.message : 'Connection failed'
-                    setTestResults((prev) => ({ ...prev, [index]: describeTestError(message) }))
+                    setTestResults((prev) => ({
+                      ...prev,
+                      [index]: { text: describeTestError(message), tone: 'error' },
+                    }))
                   }
                 }
 
@@ -203,10 +235,14 @@ export function AgentIntegration({
             {testResults[index] && (
               <span
                 className={`text-xs ${
-                  testResults[index].startsWith('Connected') ? 'text-green-400' : 'text-red-400'
+                  testResults[index].tone === 'success'
+                    ? 'text-green-400'
+                    : testResults[index].tone === 'error'
+                      ? 'text-red-400'
+                      : 'text-[var(--color-text-muted)]'
                 }`}
               >
-                {testResults[index]}
+                {testResults[index].text}
               </span>
             )}
           </div>

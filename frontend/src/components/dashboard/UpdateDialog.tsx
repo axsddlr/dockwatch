@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react'
-import { useMutation } from '@tanstack/react-query'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { X, AlertTriangle, Rocket, Settings2 } from 'lucide-react'
 import { api } from '../../api/client'
-import { refreshDashboardResults } from '../../store/dashboardStore'
+import { refreshDashboardResults, useDashboardStore } from '../../store/dashboardStore'
 import type { UpdateResult } from '../../types'
 import { ComposeProjectConfigDialog } from './ComposeProjectConfigDialog'
 
@@ -15,31 +15,50 @@ interface UpdateDialogProps {
 }
 
 export function UpdateDialog({ result, open, onClose }: UpdateDialogProps) {
+  const queryClient = useQueryClient()
+  const clearScanResult = useDashboardStore((s) => s.clearScanResult)
   const [showComposeConfig, setShowComposeConfig] = useState(false)
+  const containerName = result.container_info.name
 
   const updateMutation = useMutation({
     mutationFn: async () => {
-      const data = await api.containers.update(result.container_info.name)
+      const data = await api.containers.update(containerName)
       if (!data.ok) {
         throw new Error(
-          [data.plan.message, ...data.plan.details].filter(Boolean).join(' — ') ||
-            'Update did not complete successfully.',
+          [data.plan.message, ...data.plan.details, data.plan.rollback_message]
+            .filter(Boolean)
+            .join(' — ') || 'Update did not complete successfully.',
         )
       }
       return data
     },
     onSuccess: async () => {
+      clearScanResult(containerName)
+      queryClient.invalidateQueries({ queryKey: ['containerHistory', containerName] })
+      queryClient.invalidateQueries({ queryKey: ['containerLogs', containerName] })
       await refreshDashboardResults()
       onClose()
     },
   })
 
-  // Clear error/success left over from a previous update attempt so a
-  // reopened dialog doesn't show another container's stale status.
   const resetMutation = updateMutation.reset
   useEffect(() => {
-    if (open) resetMutation()
-  }, [open, resetMutation])
+    if (open) {
+      resetMutation()
+      setShowComposeConfig(false)
+    }
+  }, [open, containerName, resetMutation])
+
+  useEffect(() => {
+    if (!open || showComposeConfig) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !updateMutation.isPending) {
+        onClose()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [open, showComposeConfig, updateMutation.isPending, onClose])
 
   if (!open) return null
 
@@ -48,18 +67,31 @@ export function UpdateDialog({ result, open, onClose }: UpdateDialogProps) {
   const to = result.latest_version ?? result.remote_tag ?? '?'
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm">
-      <div className="w-full max-w-md rounded-xl border border-[var(--color-border-strong)] bg-[var(--color-bg-panel)] p-6 shadow-[0_8px_30px_rgba(0,0,0,0.35)]">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Update ${containerName}`}
+      onClick={() => {
+        if (!updateMutation.isPending && !showComposeConfig) onClose()
+      }}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-4 backdrop-blur-sm"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-md rounded-xl border border-[var(--color-border-strong)] bg-[var(--color-bg-panel)] p-6 shadow-[0_8px_30px_rgba(0,0,0,0.35)]"
+      >
         <div className="flex items-start justify-between">
           <div className="flex items-center gap-2">
             <Rocket size={18} className="text-[var(--color-primary)]" />
             <h3 className="text-base font-semibold text-[var(--color-text-primary)]">
-              Update {result.container_info.name}
+              Update {containerName}
             </h3>
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className="rounded-lg p-1 text-[var(--color-text-muted)] hover:bg-[var(--color-border)] hover:text-[var(--color-text-primary)]"
+            disabled={updateMutation.isPending}
+            className="rounded-lg p-1 text-[var(--color-text-muted)] hover:bg-[var(--color-border)] hover:text-[var(--color-text-primary)] disabled:opacity-50"
           >
             <X size={16} />
           </button>
@@ -85,14 +117,17 @@ export function UpdateDialog({ result, open, onClose }: UpdateDialogProps) {
 
           {updateMutation.isError && (
             <div className="space-y-2 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-sm text-red-400">
-              <div className="flex items-center gap-2">
-                <AlertTriangle size={14} />
-                {updateMutation.error instanceof Error ? updateMutation.error.message : 'Update failed'}
+              <div className="flex items-start gap-2">
+                <AlertTriangle size={14} className="mt-0.5 shrink-0" />
+                <span className="break-words">
+                  {updateMutation.error instanceof Error ? updateMutation.error.message : 'Update failed'}
+                </span>
               </div>
               {result.container_info.compose_project &&
                 updateMutation.error instanceof Error &&
                 COMPOSE_UNCONFIGURED_PATTERN.test(updateMutation.error.message) && (
                   <button
+                    type="button"
                     onClick={() => setShowComposeConfig(true)}
                     className="flex items-center gap-1.5 rounded-lg border border-red-500/30 px-3 py-1.5 text-xs font-medium text-red-300 hover:bg-red-500/10 transition-colors"
                   >
@@ -112,12 +147,15 @@ export function UpdateDialog({ result, open, onClose }: UpdateDialogProps) {
 
         <div className="mt-5 flex justify-end gap-2">
           <button
+            type="button"
             onClick={onClose}
-            className="rounded-lg border border-[var(--color-border)] px-4 py-2 text-sm font-medium text-[var(--color-text-muted)] hover:bg-[var(--color-border)] transition-colors"
+            disabled={updateMutation.isPending}
+            className="rounded-lg border border-[var(--color-border)] px-4 py-2 text-sm font-medium text-[var(--color-text-muted)] hover:bg-[var(--color-border)] transition-colors disabled:opacity-50"
           >
             Cancel
           </button>
           <button
+            type="button"
             onClick={() => updateMutation.mutate()}
             disabled={updateMutation.isPending}
             className="rounded-lg bg-[var(--color-primary)] px-4 py-2 text-sm font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-50"
@@ -129,7 +167,7 @@ export function UpdateDialog({ result, open, onClose }: UpdateDialogProps) {
 
       {result.container_info.compose_project && (
         <ComposeProjectConfigDialog
-          containerName={result.container_info.name}
+          containerName={containerName}
           composeProject={result.container_info.compose_project}
           open={showComposeConfig}
           onClose={() => setShowComposeConfig(false)}

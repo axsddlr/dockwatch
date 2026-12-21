@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 
 import httpx
@@ -61,13 +62,25 @@ class PortainerClient:
             raw_id = item.get("Id")
             if raw_id is None:
                 continue
+            try:
+                env_id = int(raw_id)
+            except (TypeError, ValueError):
+                continue
+            try:
+                group_id = int(item["GroupId"]) if item.get("GroupId") is not None else None
+            except (TypeError, ValueError):
+                group_id = None
+            try:
+                status = int(item["Status"]) if item.get("Status") is not None else None
+            except (TypeError, ValueError):
+                status = None
             environments.append(
                 PortainerEnvironment(
-                    id=int(raw_id),
-                    name=str(item.get("Name") or f"Environment {raw_id}"),
+                    id=env_id,
+                    name=str(item.get("Name") or f"Environment {env_id}"),
                     url=str(item.get("URL")) if item.get("URL") else None,
-                    group_id=int(item["GroupId"]) if item.get("GroupId") is not None else None,
-                    status=int(item["Status"]) if item.get("Status") is not None else None,
+                    group_id=group_id,
+                    status=status,
                 )
             )
         return environments
@@ -165,7 +178,7 @@ class PortainerClient:
                 response = await client.get(
                     f"{self.base_url}/api/stacks",
                     headers=self._headers,
-                    params={"filters": f'{{"StackName":"{name}"}}'},
+                    params={"filters": json.dumps({"StackName": name}, separators=(",", ":"))},
                 )
             response.raise_for_status()
         except httpx.HTTPError as exc:

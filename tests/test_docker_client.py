@@ -801,6 +801,23 @@ class FakeInUseClient:
 
 
 class InUseImageIdsTests(unittest.TestCase):
+    def test_inspected_image_id_protected_without_lookup(self):
+        container = FakeInUseContainer(None)
+        container.attrs = {"Image": "sha256:protected"}
+        with patch("dockwatch.docker_client.get_docker_client", return_value=FakeInUseClient([container])):
+            self.assertEqual(in_use_image_ids(), {"sha256:protected"})
+
+    def test_daemon_failure_does_not_return_partial_usage(self):
+        class Broken:
+            @property
+            def image(self):
+                raise DockerException("unavailable")
+
+        client = FakeInUseClient([Broken()])
+        with patch("dockwatch.docker_client.get_docker_client", return_value=client), self.assertRaises(DockerException):
+            in_use_image_ids()
+        self.assertTrue(client.close_called)
+
     def test_returns_image_id_of_every_container(self) -> None:
         fake_client = FakeInUseClient(
             [

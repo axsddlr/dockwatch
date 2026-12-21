@@ -2,8 +2,9 @@ import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { History, RotateCcw, X } from 'lucide-react'
 import { api } from '../../api/client'
-import { refreshDashboardResults } from '../../store/dashboardStore'
+import { refreshDashboardResults, useDashboardStore } from '../../store/dashboardStore'
 import { hasPermission } from '../RequireAuth'
+import { ConfirmActionDialog } from './ConfirmActionDialog'
 
 const STATUS_COLOR: Record<string, string> = {
   success: 'text-green-400 bg-green-400/10 border-green-400/30',
@@ -14,6 +15,8 @@ const ACTION_LABEL: Record<string, string> = {
   update: 'Update',
   rollback: 'Rollback',
   restart: 'Restart',
+  delete_container: 'Delete container',
+  delete_image: 'Delete image',
   digest_drift_detected: 'Digest drift',
   health_restart: 'Health restart',
   hook: 'Hook',
@@ -22,7 +25,10 @@ const ACTION_LABEL: Record<string, string> = {
 
 export function HistoryPanel({ name, onClose }: { name: string; onClose: () => void }) {
   const queryClient = useQueryClient()
-  const [message, setMessage] = useState<string | null>(null)
+  const clearScanResult = useDashboardStore((s) => s.clearScanResult)
+  const [notice, setNotice] = useState<{ text: string; tone: 'success' | 'error' } | null>(null)
+  const [confirmRollbackOpen, setConfirmRollbackOpen] = useState(false)
+  const [rollbackError, setRollbackError] = useState<string | null>(null)
   const canRollback = hasPermission('update_containers')
 
   const { data, isLoading, error } = useQuery({
@@ -31,16 +37,32 @@ export function HistoryPanel({ name, onClose }: { name: string; onClose: () => v
   })
 
   const rollbackMutation = useMutation({
-    mutationFn: () => api.containers.rollback(name),
-    onSuccess: (data) => {
-      setMessage(data.plan.message)
+    mutationFn: async () => {
+      const res = await api.containers.rollback(name)
+      if (!res.ok) {
+        throw new Error(
+          [res.plan.message, ...res.plan.details, res.plan.rollback_message]
+            .filter(Boolean)
+            .join(' — ') || 'Rollback did not complete successfully.',
+        )
+      }
+      return res
+    },
+    onSuccess: (res) => {
+      setRollbackError(null)
+      setConfirmRollbackOpen(false)
+      setNotice({ text: res.plan.message, tone: 'success' })
+      clearScanResult(name)
       queryClient.invalidateQueries({ queryKey: ['containerHistory', name] })
+      queryClient.invalidateQueries({ queryKey: ['containerLogs', name] })
       void refreshDashboardResults()
     },
-    onError: (e: Error) => setMessage(e.message),
+    onError: (e: Error) => {
+      setRollbackError(e.message)
+    },
   })
 
-  const lastSuccessfulUpdate = data?.find((e) => e.action === 'update' && e.status === 'success')
+  const lastSuccessfulUpdate = data?.find((e) => e.action === 'update' && e.status === 'success' && e.old_tag)
 
   return (
     <div className="border-t border-[var(--color-border)] bg-[var(--color-bg-panel-alt)]">
@@ -52,7 +74,11 @@ export function HistoryPanel({ name, onClose }: { name: string; onClose: () => v
         <div className="flex items-center gap-3">
           {canRollback && lastSuccessfulUpdate && (
             <button
-              onClick={() => rollbackMutation.mutate()}
+              type="button"
+              onClick={() => {
+                setRollbackError(null)
+                setConfirmRollbackOpen(true)
+              }}
               disabled={rollbackMutation.isPending}
               className="inline-flex items-center gap-1 rounded border border-[var(--color-border)] px-2 py-0.5 text-[11px] font-medium text-[var(--color-text-primary)] hover:bg-[var(--color-border)] transition-colors disabled:opacity-50"
               title={`Roll back to ${lastSuccessfulUpdate.old_tag}`}
@@ -61,13 +87,25 @@ export function HistoryPanel({ name, onClose }: { name: string; onClose: () => v
               Rollback to {lastSuccessfulUpdate.old_tag}
             </button>
           )}
-          <button onClick={onClose} className="rounded p-0.5 text-[var(--color-text-dim)] hover:text-[var(--color-text-primary)]">
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded p-0.5 text-[var(--color-text-dim)] hover:text-[var(--color-text-primary)]"
+          >
             <X size={14} />
           </button>
         </div>
       </div>
 
-      {message && <p className="px-4 pb-2 text-xs text-[var(--color-text-muted)]">{message}</p>}
+      {notice && (
+        <p
+          className={`px-4 pb-2 text-xs ${
+            notice.tone === 'error' ? 'text-red-400' : 'text-green-400'
+          }`}
+        >
+          {notice.text}
+        </p>
+      )}
 
       <div className="max-h-64 overflow-y-auto border-t border-[var(--color-border)]">
         {isLoading && <p className="px-4 py-4 text-xs text-[var(--color-text-dim)]">Loading history...</p>}
@@ -99,6 +137,29 @@ export function HistoryPanel({ name, onClose }: { name: string; onClose: () => v
           </div>
         ))}
       </div>
+
+      {lastSuccessfulUpdate && (
+        <ConfirmActionDialog
+          open={confirmRollbackOpen}
+          title={`Roll back ${name}`}
+          description="Redeploy the previous image tag for this container? The running container will be recreated."
+          icon={<RotateCcw size={18} className="text-[var(--color-primary)]" />}
+          details={[
+            { label: 'Container', value: name },
+            { label: 'Current tag', value: lastSuccessfulUpdate.new_tag ?? '-' },
+            { label: 'Target tag', value: lastSuccessfulUpdate.old_tag ?? '-' },
+          ]}
+          confirmLabel={`Roll back to ${lastSuccessfulUpdate.old_tag}`}
+          pendingLabel="Rolling back..."
+          tone="warning"
+          isPending={rollbackMutation.isPending}
+          error={rollbackError}
+          onConfirm={() => rollbackMutation.mutate()}
+          onClose={() => {
+            if (!rollbackMutation.isPending) setConfirmRollbackOpen(false)
+          }}
+        />
+      )}
     </div>
   )
 }

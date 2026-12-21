@@ -1,10 +1,14 @@
-import { useDashboardStore } from '../../store/dashboardStore'
+import { selectVisibleResults, useDashboardStore } from '../../store/dashboardStore'
 import { deriveStatus } from '../../types'
 
 export function StatCards() {
   const results = useDashboardStore((s) => s.results)
+  const selectedSource = useDashboardStore((s) => s.selectedSource)
+  const selectedEnvironment = useDashboardStore((s) => s.selectedEnvironment)
 
-  const counts = results.reduce(
+  const visible = selectVisibleResults(results, selectedSource, selectedEnvironment)
+
+  const counts = visible.reduce(
     (acc, r) => {
       acc.total++
       const s = deriveStatus(r)

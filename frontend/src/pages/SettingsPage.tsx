@@ -43,15 +43,67 @@ function cleanHooks(hooks: Record<string, HookSettings>): Record<string, HookSet
   return clean
 }
 
+function settingsToForm(data: DockwatchSettings) {
+  return {
+    ignored: data.ignored ?? [],
+    auto_update: data.auto_update ?? [],
+    notify_only: formatCsv(data.notify_only ?? []),
+    include_tags: formatCsv(data.include_tags ?? []),
+    exclude_tags: formatCsv(data.exclude_tags ?? []),
+    notify_on: formatCsv(data.notify_on ?? []),
+    first_check_notify: data.first_check_notify ?? false,
+    webhook_url: data.webhook_url ?? '',
+    discord_webhook: data.discord_webhook ?? '',
+    ntfy_url: data.ntfy_url ?? '',
+    schedule_interval_seconds: data.schedule_interval_seconds ?? 300,
+    schedule_jitter_seconds: data.schedule_jitter_seconds ?? 30,
+    run_on_startup: data.run_on_startup ?? true,
+    max_concurrent_checks: data.max_concurrent_checks ?? 5,
+    update_delay_days: data.update_delay_days ?? 0,
+    agents: data.agents ?? [],
+    portainer_enabled: data.portainer?.enabled ?? false,
+    portainer_url: data.portainer?.url ?? '',
+    portainer_api_key: data.portainer?.api_key ?? '',
+    portainer_environments: formatCsv(data.portainer?.environments ?? []),
+    portainer_deploy_timeout: data.portainer?.deploy_timeout ?? 120,
+    trivy_enabled: data.trivy?.enabled ?? false,
+    trivy_binary_path: data.trivy?.binary_path ?? 'trivy',
+    trivy_severity: formatCsv(data.trivy?.severity ?? ['CRITICAL', 'HIGH']),
+    trivy_scanners: formatCsv(data.trivy?.scanners ?? ['vuln']),
+    trivy_timeout_seconds: data.trivy?.timeout_seconds ?? 300,
+    trivy_skip_db_update: data.trivy?.skip_db_update ?? false,
+    trivy_cache_ttl_minutes: data.trivy?.cache_ttl_minutes ?? 60,
+    health_enabled: data.health?.enabled ?? false,
+    health_interval_seconds: data.health?.interval_seconds ?? 60,
+    health_auto_restart: data.health?.auto_restart ?? false,
+    health_restart_unhealthy_only: data.health?.restart_unhealthy_only ?? true,
+    health_unhealthy_after_samples: data.health?.unhealthy_after_samples ?? 2,
+    health_max_restarts_per_hour: data.health?.max_restarts_per_hour ?? 3,
+    health_cooldown_seconds: data.health?.cooldown_seconds ?? 300,
+    health_notify_transitions: data.health?.notify_transitions ?? true,
+    hooks: data.hooks ?? {},
+    hook_timeout_seconds: data.hook_defaults?.timeout_seconds ?? 60,
+    hook_user: data.hook_defaults?.user ?? '',
+    hook_workdir: data.hook_defaults?.workdir ?? '',
+    prune_enabled: data.prune?.enabled ?? false,
+    prune_interval_hours: data.prune?.interval_hours ?? 24,
+    prune_run_on_startup: data.prune?.run_on_startup ?? false,
+    prune_mode: data.prune?.mode ?? 'dangling',
+    prune_keep_recent_per_repository: data.prune?.keep_recent_per_repository ?? 3,
+    prune_notify: data.prune?.notify ?? false,
+    health_restart: data.health_restart ?? [],
+  }
+}
+
 export function SettingsPage() {
   if (!hasPermission('manage_settings')) return <NoAccess permission="manage_settings" />
   return <SettingsPageInner />
 }
 
 function SettingsPageInner() {
-  const { data, isLoading } = useSettings()
+  const { data, isLoading, isError, error, refetch } = useSettings()
   const saveMutation = useSaveSettings()
-  const [saveMessage, setSaveMessage] = useState<string | null>(null)
+  const [saveStatus, setSaveStatus] = useState<{ text: string; isError: boolean } | null>(null)
   const [advancedOpen, setAdvancedOpen] = useState(false)
 
   // Names for the ignored-containers checklist, from the last check's
@@ -122,55 +174,7 @@ function SettingsPageInner() {
   useEffect(() => {
     if (data && !hydratedRef.current) {
       hydratedRef.current = true
-      setForm({
-        ignored: data.ignored ?? [],
-        auto_update: data.auto_update ?? [],
-        notify_only: formatCsv(data.notify_only ?? []),
-        include_tags: formatCsv(data.include_tags ?? []),
-        exclude_tags: formatCsv(data.exclude_tags ?? []),
-        notify_on: formatCsv(data.notify_on ?? []),
-        first_check_notify: data.first_check_notify ?? false,
-        webhook_url: data.webhook_url ?? '',
-        discord_webhook: data.discord_webhook ?? '',
-        ntfy_url: data.ntfy_url ?? '',
-        schedule_interval_seconds: data.schedule_interval_seconds ?? 300,
-        schedule_jitter_seconds: data.schedule_jitter_seconds ?? 30,
-        run_on_startup: data.run_on_startup ?? true,
-        max_concurrent_checks: data.max_concurrent_checks ?? 5,
-        update_delay_days: data.update_delay_days ?? 0,
-        agents: data.agents ?? [],
-        portainer_enabled: data.portainer?.enabled ?? false,
-        portainer_url: data.portainer?.url ?? '',
-        portainer_api_key: data.portainer?.api_key ?? '',
-        portainer_environments: formatCsv(data.portainer?.environments ?? []),
-        portainer_deploy_timeout: data.portainer?.deploy_timeout ?? 120,
-        trivy_enabled: data.trivy?.enabled ?? false,
-        trivy_binary_path: data.trivy?.binary_path ?? 'trivy',
-        trivy_severity: formatCsv(data.trivy?.severity ?? ['CRITICAL', 'HIGH']),
-        trivy_scanners: formatCsv(data.trivy?.scanners ?? ['vuln']),
-        trivy_timeout_seconds: data.trivy?.timeout_seconds ?? 300,
-        trivy_skip_db_update: data.trivy?.skip_db_update ?? false,
-        trivy_cache_ttl_minutes: data.trivy?.cache_ttl_minutes ?? 60,
-        health_enabled: data.health?.enabled ?? false,
-        health_interval_seconds: data.health?.interval_seconds ?? 60,
-        health_auto_restart: data.health?.auto_restart ?? false,
-        health_restart_unhealthy_only: data.health?.restart_unhealthy_only ?? true,
-        health_unhealthy_after_samples: data.health?.unhealthy_after_samples ?? 2,
-        health_max_restarts_per_hour: data.health?.max_restarts_per_hour ?? 3,
-        health_cooldown_seconds: data.health?.cooldown_seconds ?? 300,
-        health_notify_transitions: data.health?.notify_transitions ?? true,
-        hooks: data.hooks ?? {},
-        hook_timeout_seconds: data.hook_defaults?.timeout_seconds ?? 60,
-        hook_user: data.hook_defaults?.user ?? '',
-        hook_workdir: data.hook_defaults?.workdir ?? '',
-        prune_enabled: data.prune?.enabled ?? false,
-        prune_interval_hours: data.prune?.interval_hours ?? 24,
-        prune_run_on_startup: data.prune?.run_on_startup ?? false,
-        prune_mode: data.prune?.mode ?? 'dangling',
-        prune_keep_recent_per_repository: data.prune?.keep_recent_per_repository ?? 3,
-        prune_notify: data.prune?.notify ?? false,
-        health_restart: data.health_restart ?? [],
-      })
+      setForm(settingsToForm(data))
       if (
         data.portainer?.enabled ||
         data.trivy?.enabled ||
@@ -247,7 +251,7 @@ function SettingsPageInner() {
   }
 
   const handleSave = async () => {
-    setSaveMessage(null)
+    setSaveStatus(null)
     const payload: Partial<DockwatchSettings> = {
       ignored: form.ignored,
       auto_update: form.auto_update,
@@ -266,53 +270,57 @@ function SettingsPageInner() {
       max_concurrent_checks: form.max_concurrent_checks,
       update_delay_days: form.update_delay_days,
       agents: form.agents,
-        portainer: {
-          enabled: form.portainer_enabled,
-          url: form.portainer_url,
-          api_key: form.portainer_api_key,
-          environments: parseCsv(form.portainer_environments),
-          deploy_timeout: form.portainer_deploy_timeout,
-        },
-        trivy: {
-          enabled: form.trivy_enabled,
-          binary_path: form.trivy_binary_path,
-          severity: parseCsv(form.trivy_severity),
-          scanners: parseCsv(form.trivy_scanners),
-          timeout_seconds: form.trivy_timeout_seconds,
-          skip_db_update: form.trivy_skip_db_update,
-          cache_ttl_minutes: form.trivy_cache_ttl_minutes,
-        },
-        health: {
-          enabled: form.health_enabled,
-          interval_seconds: form.health_interval_seconds,
-          auto_restart: form.health_auto_restart,
-          restart_unhealthy_only: form.health_restart_unhealthy_only,
-          unhealthy_after_samples: form.health_unhealthy_after_samples,
-          max_restarts_per_hour: form.health_max_restarts_per_hour,
-          cooldown_seconds: form.health_cooldown_seconds,
-          notify_transitions: form.health_notify_transitions,
-        },
-        hooks: cleanHooks(form.hooks),
-        hook_defaults: {
-          timeout_seconds: form.hook_timeout_seconds,
-          user: form.hook_user,
-          workdir: form.hook_workdir,
-        },
-        prune: {
-          enabled: form.prune_enabled,
-          interval_hours: form.prune_interval_hours,
-          run_on_startup: form.prune_run_on_startup,
-          mode: form.prune_mode,
-          keep_recent_per_repository: form.prune_keep_recent_per_repository,
-          notify: form.prune_notify,
-        },
-      }
+      portainer: {
+        enabled: form.portainer_enabled,
+        url: form.portainer_url,
+        api_key: form.portainer_api_key,
+        environments: parseCsv(form.portainer_environments),
+        deploy_timeout: form.portainer_deploy_timeout,
+      },
+      trivy: {
+        enabled: form.trivy_enabled,
+        binary_path: form.trivy_binary_path,
+        severity: parseCsv(form.trivy_severity),
+        scanners: parseCsv(form.trivy_scanners),
+        timeout_seconds: form.trivy_timeout_seconds,
+        skip_db_update: form.trivy_skip_db_update,
+        cache_ttl_minutes: form.trivy_cache_ttl_minutes,
+      },
+      health: {
+        enabled: form.health_enabled,
+        interval_seconds: form.health_interval_seconds,
+        auto_restart: form.health_auto_restart,
+        restart_unhealthy_only: form.health_restart_unhealthy_only,
+        unhealthy_after_samples: form.health_unhealthy_after_samples,
+        max_restarts_per_hour: form.health_max_restarts_per_hour,
+        cooldown_seconds: form.health_cooldown_seconds,
+        notify_transitions: form.health_notify_transitions,
+      },
+      hooks: cleanHooks(form.hooks),
+      hook_defaults: {
+        timeout_seconds: form.hook_timeout_seconds,
+        user: form.hook_user,
+        workdir: form.hook_workdir,
+      },
+      prune: {
+        enabled: form.prune_enabled,
+        interval_hours: form.prune_interval_hours,
+        run_on_startup: form.prune_run_on_startup,
+        mode: form.prune_mode,
+        keep_recent_per_repository: form.prune_keep_recent_per_repository,
+        notify: form.prune_notify,
+      },
+    }
     try {
-      await saveMutation.mutateAsync(payload)
-      setSaveMessage('Settings saved.')
+      const saved = await saveMutation.mutateAsync(payload)
+      setForm(settingsToForm(saved))
+      setSaveStatus({ text: 'Settings saved.', isError: false })
       return true
     } catch (e) {
-      setSaveMessage(e instanceof Error ? e.message : 'Save failed')
+      setSaveStatus({
+        text: e instanceof Error ? e.message : 'Save failed',
+        isError: true,
+      })
       return false
     }
   }
@@ -321,6 +329,26 @@ function SettingsPageInner() {
     return (
       <div className="flex items-center justify-center py-16 text-sm text-[var(--color-text-muted)]">
         Loading settings...
+      </div>
+    )
+  }
+
+  if (isError || !data) {
+    return (
+      <div className="max-w-lg rounded-xl border border-red-500/30 bg-red-500/10 p-5 text-sm text-red-400">
+        <p className="font-semibold">Failed to load settings</p>
+        <p className="mt-1 text-xs text-red-400/90">
+          {error instanceof Error
+            ? error.message
+            : 'Settings could not be retrieved. Editing is disabled to prevent overwriting server configuration.'}
+        </p>
+        <button
+          type="button"
+          onClick={() => void refetch()}
+          className="mt-3 rounded-lg border border-red-500/30 px-3 py-1.5 text-xs font-medium hover:bg-red-500/10"
+        >
+          Retry
+        </button>
       </div>
     )
   }
@@ -452,7 +480,12 @@ function SettingsPageInner() {
       </div>
 
       <div className="border-t border-[var(--color-border)] pt-6">
-        <SettingsActions onSave={handleSave} saving={saveMutation.isPending} saveMessage={saveMessage} />
+        <SettingsActions
+          onSave={handleSave}
+          saving={saveMutation.isPending}
+          saveMessage={saveStatus?.text ?? null}
+          saveError={saveStatus?.isError ?? false}
+        />
       </div>
     </div>
   )

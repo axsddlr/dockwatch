@@ -9,8 +9,8 @@
     "preview": "vite preview"
   },
   "devDependencies": {
-    "typescript": "~7.0.2",
-    "vite": "^8.3.1"
+    "typescript": "~7.1.2",
+    "vite": "^8.4.4"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.3",

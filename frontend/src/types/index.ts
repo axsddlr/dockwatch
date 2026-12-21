@@ -106,6 +106,13 @@ export interface DockwatchSettings {
     environments: string[]
     deploy_timeout: number
   }
+  dockhand?: {
+    enabled: boolean
+    url: string
+    api_token: string
+    environment_id: number | null
+    deploy_timeout: number
+  }
   trivy?: {
     enabled: boolean
     binary_path: string

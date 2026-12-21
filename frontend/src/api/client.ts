@@ -151,6 +151,11 @@ export const api = {
         '/api/settings/test-portainer',
         { method: 'POST', body: JSON.stringify({ url, api_key }) },
       ),
+    testDockhand: (url: string, api_token: string) =>
+      request<{ ok: boolean; environments: { id: number; name: string }[] }>(
+        '/api/settings/test-dockhand',
+        { method: 'POST', body: JSON.stringify({ url, api_token }) },
+      ),
     testAgent: (name: string) =>
       request<{ ok: boolean; name: string; version?: string; docker?: string; containers: number }>(
         '/api/settings/test-agent',

@@ -61,6 +61,15 @@ class PortainerConfig:
 
 
 @dataclass(slots=True)
+class DockhandConfig:
+    enabled: bool = False
+    url: str = ""
+    api_token: str = ""
+    environment_id: int | None = None
+    deploy_timeout: float = 120.0
+
+
+@dataclass(slots=True)
 class AgentConfig:
     """A remote dockwatch agent exposing another host's Docker daemon.
 
@@ -153,6 +162,7 @@ class DockwatchConfig:
     max_concurrent_checks: int = 5
     update_delay_days: int = 0
     portainer: PortainerConfig = field(default_factory=PortainerConfig)
+    dockhand: DockhandConfig = field(default_factory=DockhandConfig)
     agents: list[AgentConfig] = field(default_factory=list)
     compose_projects: dict[str, ComposeProjectConfig] = field(default_factory=dict)
     trivy: TrivyConfig = field(default_factory=TrivyConfig)
@@ -296,6 +306,14 @@ def _to_toml(config: DockwatchConfig) -> str:
         f"environments = {_toml_array(config.portainer.environments)}\n"
         f"deploy_timeout = {config.portainer.deploy_timeout}\n"
     )
+    dockhand = (
+        "\n[dockhand]\n"
+        f"enabled = {_bool_toml(config.dockhand.enabled)}\n"
+        f"url = {_toml_string(config.dockhand.url)}\n"
+        f"api_token = {_toml_string(config.dockhand.api_token)}\n"
+        f"environment_id = {config.dockhand.environment_id if config.dockhand.environment_id is not None else 0}\n"
+        f"deploy_timeout = {config.dockhand.deploy_timeout}\n"
+    )
     agents = ""
     for agent in config.agents:
         agents += (
@@ -369,7 +387,28 @@ def _to_toml(config: DockwatchConfig) -> str:
         f"password_hash = {_toml_string(config.auth.password_hash)}\n"
         f"secret_key = {_toml_string(config.auth.secret_key)}\n"
     )
-    return base + notifications + portainer + agents + trivy_section + health_section + hooks_section + hook_defaults_section + prune_section + compose_projects + auth
+    return base + notifications + portainer + dockhand + agents + trivy_section + health_section + hooks_section + hook_defaults_section + prune_section + compose_projects + auth
+
+
+def _parse_dockhand_config(data: object) -> DockhandConfig:
+    if not isinstance(data, dict):
+        return DockhandConfig()
+    raw_env = data.get("environment_id")
+    environment_id: int | None = None
+    if raw_env is not None and str(raw_env).strip() not in ("", "0"):
+        try:
+            parsed = int(raw_env)
+        except (TypeError, ValueError):
+            parsed = 0
+        if parsed > 0:
+            environment_id = parsed
+    return DockhandConfig(
+        enabled=parse_bool(data.get("enabled"), False),
+        url=str(data.get("url", "")).strip(),
+        api_token=str(data.get("api_token", "")).strip(),
+        environment_id=environment_id,
+        deploy_timeout=parse_float(data.get("deploy_timeout"), 120.0, minimum=15.0),
+    )
 
 
 def _parse_agents(data: object) -> list[AgentConfig]:
@@ -607,6 +646,13 @@ def save_config(config: DockwatchConfig, path: Path = CONFIG_PATH) -> None:
             environments=unique_ordered(config.portainer.environments),
             deploy_timeout=max(15.0, float(config.portainer.deploy_timeout)),
         ),
+        dockhand=DockhandConfig(
+            enabled=bool(config.dockhand.enabled),
+            url=config.dockhand.url.strip(),
+            api_token=config.dockhand.api_token.strip(),
+            environment_id=config.dockhand.environment_id,
+            deploy_timeout=max(15.0, float(config.dockhand.deploy_timeout)),
+        ),
         agents=[
             AgentConfig(
                 name=agent.name.strip(),
@@ -730,6 +776,7 @@ def load_config(path: Path = CONFIG_PATH) -> DockwatchConfig:
 
     notifications = data.get("notifications", {}) if isinstance(data, dict) else {}
     portainer = data.get("portainer", {}) if isinstance(data, dict) else {}
+    dockhand = data.get("dockhand", {}) if isinstance(data, dict) else {}
     compose_projects = data.get("compose_projects", {}) if isinstance(data, dict) else {}
     trivy_raw = data.get("trivy", {}) if isinstance(data, dict) else {}
     auth_raw = data.get("auth", {}) if isinstance(data, dict) else {}
@@ -759,6 +806,7 @@ def load_config(path: Path = CONFIG_PATH) -> DockwatchConfig:
             environments=parse_list(portainer.get("environments")) if isinstance(portainer, dict) else [],
             deploy_timeout=parse_float(portainer.get("deploy_timeout") if isinstance(portainer, dict) else None, 120.0, minimum=15.0),
         ),
+        dockhand=_parse_dockhand_config(dockhand),
         agents=_parse_agents(agents_raw),
         compose_projects=_parse_compose_projects(compose_projects),
         trivy=_parse_trivy_config(trivy_raw),

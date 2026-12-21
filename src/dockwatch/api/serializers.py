@@ -120,6 +120,13 @@ def serialize_settings(config: DockwatchConfig, store: ManifestStore) -> dict[st
             "environments": config.portainer.environments,
             "deploy_timeout": config.portainer.deploy_timeout,
         },
+        "dockhand": {
+            "enabled": config.dockhand.enabled,
+            "url": config.dockhand.url,
+            "api_token": mask_secret(config.dockhand.api_token),
+            "environment_id": config.dockhand.environment_id,
+            "deploy_timeout": config.dockhand.deploy_timeout,
+        },
         "agents": [
             {
                 "name": agent.name,
@@ -217,6 +224,25 @@ def deserialize_settings(data: dict[str, Any], existing: DockwatchConfig, store:
         )
         existing.portainer.deploy_timeout = max(
             15.0, float(portainer_data.get("deploy_timeout", existing.portainer.deploy_timeout))
+        )
+
+    dockhand_data = data.get("dockhand", {})
+    if isinstance(dockhand_data, dict):
+        existing.dockhand.enabled = bool(dockhand_data.get("enabled", existing.dockhand.enabled))
+        existing.dockhand.url = str(dockhand_data.get("url", existing.dockhand.url))
+        new_token = str(dockhand_data.get("api_token", existing.dockhand.api_token))
+        existing.dockhand.api_token = existing.dockhand.api_token if is_masked(new_token) else new_token
+        raw_env = dockhand_data.get("environment_id", existing.dockhand.environment_id)
+        if raw_env is None or str(raw_env).strip() in ("", "0"):
+            existing.dockhand.environment_id = None
+        else:
+            try:
+                parsed_env = int(raw_env)
+            except (TypeError, ValueError):
+                parsed_env = 0
+            existing.dockhand.environment_id = parsed_env if parsed_env > 0 else None
+        existing.dockhand.deploy_timeout = max(
+            15.0, float(dockhand_data.get("deploy_timeout", existing.dockhand.deploy_timeout))
         )
 
     if "agents" in data:

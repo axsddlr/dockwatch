@@ -9,6 +9,7 @@ import { NotificationDelivery } from '../components/settings/NotificationDeliver
 import { NotificationRules } from '../components/settings/NotificationRules'
 import { SchedulerConfig } from '../components/settings/SchedulerConfig'
 import { PortainerIntegration } from '../components/settings/PortainerIntegration'
+import { DockhandIntegration } from '../components/settings/DockhandIntegration'
 import { AgentIntegration } from '../components/settings/AgentIntegration'
 import { TrivyConfig } from '../components/settings/TrivyConfig'
 import { HealthConfig } from '../components/settings/HealthConfig'
@@ -66,6 +67,11 @@ function settingsToForm(data: DockwatchSettings) {
     portainer_api_key: data.portainer?.api_key ?? '',
     portainer_environments: formatCsv(data.portainer?.environments ?? []),
     portainer_deploy_timeout: data.portainer?.deploy_timeout ?? 120,
+    dockhand_enabled: data.dockhand?.enabled ?? false,
+    dockhand_url: data.dockhand?.url ?? '',
+    dockhand_api_token: data.dockhand?.api_token ?? '',
+    dockhand_environment_id: data.dockhand?.environment_id ?? null,
+    dockhand_deploy_timeout: data.dockhand?.deploy_timeout ?? 120,
     trivy_enabled: data.trivy?.enabled ?? false,
     trivy_binary_path: data.trivy?.binary_path ?? 'trivy',
     trivy_severity: formatCsv(data.trivy?.severity ?? ['CRITICAL', 'HIGH']),
@@ -139,6 +145,11 @@ function SettingsPageInner() {
     portainer_api_key: '',
     portainer_environments: '',
     portainer_deploy_timeout: 120,
+    dockhand_enabled: false,
+    dockhand_url: '',
+    dockhand_api_token: '',
+    dockhand_environment_id: null as number | null,
+    dockhand_deploy_timeout: 120,
     trivy_enabled: false,
     trivy_binary_path: 'trivy',
     trivy_severity: 'CRITICAL, HIGH',
@@ -177,6 +188,7 @@ function SettingsPageInner() {
       setForm(settingsToForm(data))
       if (
         data.portainer?.enabled ||
+        data.dockhand?.enabled ||
         data.trivy?.enabled ||
         data.health?.enabled ||
         data.prune?.enabled ||
@@ -195,6 +207,8 @@ function SettingsPageInner() {
     'trivy_timeout_seconds',
     'trivy_cache_ttl_minutes',
     'portainer_deploy_timeout',
+    'dockhand_environment_id',
+    'dockhand_deploy_timeout',
     'health_interval_seconds',
     'health_unhealthy_after_samples',
     'health_max_restarts_per_hour',
@@ -210,10 +224,15 @@ function SettingsPageInner() {
       // it to type a new value), but never store a NaN/non-numeric value —
       // that would get JSON.stringify'd as a string and sent to a backend
       // field typed as int.
-      if (value.trim() === '') return
+      if (value.trim() === '') {
+        if (field === 'dockhand_environment_id') {
+          setForm((prev) => ({ ...prev, [field]: null }))
+        }
+        return
+      }
       const parsed = Number(value)
       if (!Number.isFinite(parsed)) return
-      setForm((prev) => ({ ...prev, [field]: parsed }))
+      setForm((prev) => ({ ...prev, [field]: field === 'dockhand_environment_id' && parsed <= 0 ? null : parsed }))
       return
     }
     setForm((prev) => ({ ...prev, [field]: value }))
@@ -276,6 +295,13 @@ function SettingsPageInner() {
         api_key: form.portainer_api_key,
         environments: parseCsv(form.portainer_environments),
         deploy_timeout: form.portainer_deploy_timeout,
+      },
+      dockhand: {
+        enabled: form.dockhand_enabled,
+        url: form.dockhand_url,
+        api_token: form.dockhand_api_token,
+        environment_id: form.dockhand_environment_id,
+        deploy_timeout: form.dockhand_deploy_timeout,
       },
       trivy: {
         enabled: form.trivy_enabled,
@@ -414,7 +440,7 @@ function SettingsPageInner() {
             className="flex items-center gap-1.5 text-sm font-semibold text-[var(--color-text-primary)]"
           >
             {advancedOpen ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
-            Advanced (Portainer, Trivy, Health, Hooks, Prune)
+            Advanced (Portainer, Dockhand, Trivy, Health, Hooks, Prune)
           </button>
 
           {advancedOpen && (
@@ -425,6 +451,16 @@ function SettingsPageInner() {
                 apiKey={form.portainer_api_key}
                 environments={form.portainer_environments}
                 deployTimeout={form.portainer_deploy_timeout}
+                onChange={handleChange}
+                onToggle={handleToggle}
+              />
+
+              <DockhandIntegration
+                enabled={form.dockhand_enabled}
+                url={form.dockhand_url}
+                apiToken={form.dockhand_api_token}
+                environmentId={form.dockhand_environment_id}
+                deployTimeout={form.dockhand_deploy_timeout}
                 onChange={handleChange}
                 onToggle={handleToggle}
               />

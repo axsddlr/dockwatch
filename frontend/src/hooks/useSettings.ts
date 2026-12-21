@@ -33,6 +33,13 @@ export function useTestPortainer() {
   })
 }
 
+export function useTestDockhand() {
+  return useMutation({
+    mutationFn: ({ url, api_token }: { url: string; api_token: string }) =>
+      api.settings.testDockhand(url, api_token),
+  })
+}
+
 export function useTestAgent() {
   return useMutation({
     mutationFn: ({ name }: { name: string }) => api.settings.testAgent(name),

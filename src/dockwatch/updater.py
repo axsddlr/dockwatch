@@ -32,7 +32,14 @@ from .hooks import (
     run_phase_sync,
     skipped_phase,
 )
-from .integrations import AgentClient, AgentError, PortainerClient, PortainerError
+from .integrations import (
+    AgentClient,
+    AgentError,
+    DockhandClient,
+    DockhandError,
+    PortainerClient,
+    PortainerError,
+)
 from .models import (
     ContainerInfo,
     RegistryType,
@@ -253,6 +260,26 @@ def _build_agent_rollback_plan(result: UpdateResult, *, old_tag: str, new_tag: s
     )
 
 
+def _dockhand_config_error(config: DockwatchConfig) -> str | None:
+    if not config.dockhand.environment_id:
+        return "dockhand integration has no environment_id configured"
+    if not config.dockhand.url.strip():
+        return "dockhand integration has no URL configured"
+    if not config.dockhand.api_token.strip():
+        return "dockhand integration has no API token configured"
+    return None
+
+
+def _compose_image_pair(plan: UpdatePlan) -> tuple[str, str] | None:
+    """Return (current_image, new_image) refs for a compose tag rewrite."""
+    if not plan.remote_tag or not plan.current_tag:
+        return None
+    old_image = plan.image_ref
+    if not old_image.endswith(f":{plan.current_tag}"):
+        old_image = f"{old_image}:{plan.current_tag}"
+    return old_image, _replace_ref_tag(old_image, plan.remote_tag)
+
+
 def build_update_plan(result: UpdateResult, config: DockwatchConfig) -> UpdatePlan:
     info = result.container_info
     if info.source == "portainer":
@@ -279,6 +306,35 @@ def build_update_plan(result: UpdateResult, config: DockwatchConfig) -> UpdatePl
     if _is_compose_managed(result):
         project = info.compose_project or ""
         compose_cfg = config.compose_projects.get(project)
+        if compose_cfg is None and config.dockhand.enabled:
+            dockhand_error = _dockhand_config_error(config)
+            if dockhand_error:
+                return _blocked_plan(result, dockhand_error, mode="dockhand-compose")
+            remote_tag = result.remote_tag or result.latest_tag
+            if (
+                info.current_tag.lower() not in _FLOATING_TAGS
+                and remote_tag
+                and remote_tag != info.current_tag
+                and not remote_tag.lower().startswith("sha256:")
+            ):
+                plan_remote_tag = remote_tag
+            else:
+                plan_remote_tag = None
+            return UpdatePlan(
+                container_name=info.name,
+                container_id=info.container_id,
+                source=info.source,
+                mode="dockhand-compose",
+                allowed=True,
+                image_ref=info.image_ref,
+                deployed_display=deployed_display_result(result),
+                remote_display=remote_display(result),
+                compose_project=project,
+                compose_service=info.compose_service,
+                current_tag=info.current_tag,
+                remote_tag=plan_remote_tag,
+                labels=info.labels,
+            )
         if compose_cfg is None:
             return _blocked_plan(
                 result,
@@ -370,6 +426,35 @@ def _build_local_compose_rollback_plan(
     info = result.container_info
     project = info.compose_project or ""
     compose_cfg = config.compose_projects.get(project)
+    if compose_cfg is None and config.dockhand.enabled:
+        dockhand_error = _dockhand_config_error(config)
+        if dockhand_error:
+            return _blocked_plan(
+                result, dockhand_error, mode="dockhand-compose", operation="rollback",
+            )
+        if info.current_tag != new_tag:
+            return _blocked_plan(
+                result,
+                f"deployed tag is '{info.current_tag}', expected '{new_tag}' from history; refresh before rolling back",
+                mode="dockhand-compose",
+                operation="rollback",
+            )
+        return UpdatePlan(
+            container_name=info.name,
+            container_id=info.container_id,
+            source=info.source,
+            mode="dockhand-compose",
+            operation="rollback",
+            allowed=True,
+            image_ref=info.image_ref,
+            deployed_display=deployed_display_result(result),
+            remote_display=old_tag,
+            compose_project=project,
+            compose_service=info.compose_service,
+            current_tag=new_tag,
+            remote_tag=old_tag,
+            labels=info.labels,
+        )
     if compose_cfg is None:
         return _blocked_plan(
             result, f"compose project '{project}' is missing from config.compose_projects", mode="compose",
@@ -1092,6 +1177,12 @@ def _execute_compose_update(
 def execute_update(plan: UpdatePlan, config: DockwatchConfig) -> UpdateExecutionResult:
     if not plan.allowed:
         return UpdateExecutionResult(False, plan.mode, plan.reason or "update is blocked")
+    if plan.mode not in {"plain", "compose"}:
+        return UpdateExecutionResult(
+            False,
+            plan.mode,
+            f"update mode '{plan.mode}' cannot run through the synchronous local executor; use execute_plan",
+        )
     hook_runner = _make_hook_runner(plan, config) if hooks_enabled() else None
     if plan.mode == "compose":
         return _execute_compose_update(plan, config, hook_runner=hook_runner)
@@ -1279,6 +1370,146 @@ async def execute_portainer_compose_update(plan: UpdatePlan, config: DockwatchCo
     )
 
 
+async def execute_dockhand_compose_update(plan: UpdatePlan, config: DockwatchConfig) -> UpdateExecutionResult:
+    """Update or roll back a Dockhand-managed compose stack through Dockhand's API.
+
+    Dockhand stores stack files in its own data directory/volume and owns env
+    vars/secrets, so rewriting the file behind its back is unsafe and often
+    impossible from Dockwatch's filesystem. Save the updated compose content
+    through Dockhand and let it redeploy the stack.
+    """
+    if not plan.allowed:
+        return UpdateExecutionResult(False, plan.mode, plan.reason or "update is blocked")
+    if not config.dockhand.enabled:
+        return UpdateExecutionResult(False, plan.mode, "Dockhand integration is disabled")
+    dockhand_error = _dockhand_config_error(config)
+    if dockhand_error:
+        return UpdateExecutionResult(False, plan.mode, dockhand_error)
+    if not plan.compose_project or not plan.compose_service:
+        return UpdateExecutionResult(False, plan.mode, "Dockhand stack metadata is incomplete")
+
+    is_rollback = plan.operation == "rollback"
+    details: list[str] = []
+    hook_runner = _make_async_hook_runner(plan, config) if hooks_enabled() else None
+    info = _hook_info(plan) if hook_runner is not None else None
+    if hook_runner is not None and info is not None:
+        if is_rollback:
+            details.extend(_format_hook_outcome(
+                skipped_phase(
+                    HookPhase.PRE_UPDATE, info, config,
+                    reason="rollback plans do not run pre-update hooks",
+                )
+            ))
+            details.extend(_format_hook_outcome(
+                skipped_phase(
+                    HookPhase.PRE_ROLLBACK, info, config,
+                    reason="the Dockhand API redeploy owns the rollback; no pre-rollback window on the central",
+                )
+            ))
+            details.extend(_format_hook_outcome(
+                skipped_phase(HookPhase.PRE_STOP, info, config, reason="Dockhand owns the container stop")
+            ))
+        else:
+            pre_update = await hook_runner(HookPhase.PRE_UPDATE, info)
+            details.extend(_format_hook_outcome(pre_update))
+            if pre_update.blocking_failure:
+                return UpdateExecutionResult(
+                    False, plan.mode, _hook_abort_message(HookPhase.PRE_UPDATE, pre_update), details=details,
+                )
+            details.extend(_format_hook_outcome(
+                skipped_phase(HookPhase.PRE_STOP, info, config, reason="Dockhand owns the container stop")
+            ))
+
+    environment_id = config.dockhand.environment_id
+    if environment_id is None:
+        return UpdateExecutionResult(False, plan.mode, "dockhand integration has no environment_id configured")
+    try:
+        client = DockhandClient(
+            base_url=config.dockhand.url,
+            api_token=config.dockhand.api_token,
+            deploy_timeout=config.dockhand.deploy_timeout,
+        )
+        stack = await client.find_stack_by_name(plan.compose_project, environment_id)
+        if stack is None:
+            return UpdateExecutionResult(
+                False,
+                plan.mode,
+                f"no Dockhand stack named '{plan.compose_project}' found in environment {environment_id}",
+                details=details,
+            )
+        compose_payload = await client.get_stack_compose(plan.compose_project, environment_id)
+        text = compose_payload["content"]
+        expected_hash = compose_payload.get("hash")
+        if not isinstance(expected_hash, str) or not expected_hash.strip():
+            return UpdateExecutionResult(
+                False,
+                plan.mode,
+                f"Dockhand stack '{plan.compose_project}' response did not include a compose conflict hash",
+                details=details,
+            )
+
+        new_text = text
+        image_pair = _compose_image_pair(plan)
+        if image_pair is not None:
+            old_image, new_image = image_pair
+            rewritten = _replace_service_image(text, plan.compose_service, old_image, new_image)
+            if rewritten is None:
+                return UpdateExecutionResult(
+                    False,
+                    plan.mode,
+                    f"could not find 'image: {old_image}' for service '{plan.compose_service}' in Dockhand stack compose file",
+                    details=details,
+                )
+            new_text = rewritten
+
+        await client.save_stack_compose(
+            plan.compose_project,
+            environment_id,
+            content=new_text,
+            expected_hash=expected_hash,
+        )
+    except DockhandError as exc:
+        return UpdateExecutionResult(
+            False, plan.mode, f"Dockhand stack update failed: {exc}", details=details,
+        )
+
+    if plan.remote_tag:
+        verb = "rollback" if is_rollback else "update"
+        details.append(
+            f"rewrote Dockhand stack image tag for {verb}: {plan.current_tag} -> {plan.remote_tag}"
+        )
+    details.append("Dockhand stack redeployed with pull=true")
+    if hook_runner is not None and info is not None:
+        if is_rollback:
+            details.extend(_format_hook_outcome(await hook_runner(HookPhase.POST_ROLLBACK, info)))
+            details.extend(_format_hook_outcome(
+                skipped_phase(
+                    HookPhase.POST_UPDATE, info, config,
+                    reason="rollback plans do not run post-update hooks",
+                )
+            ))
+        else:
+            details.extend(_format_hook_outcome(await hook_runner(HookPhase.POST_UPDATE, info)))
+            details.extend(_format_hook_outcome(
+                skipped_phase(
+                    HookPhase.PRE_ROLLBACK, info, config,
+                    reason="Dockhand stack updates have no rollback path",
+                )
+            ))
+            details.extend(_format_hook_outcome(
+                skipped_phase(
+                    HookPhase.POST_ROLLBACK, info, config,
+                    reason="Dockhand stack updates have no rollback path",
+                )
+            ))
+    if is_rollback:
+        return UpdateExecutionResult(
+            True, plan.mode, f"rolled back Dockhand stack service '{plan.compose_service}'", details=details,
+        )
+    return UpdateExecutionResult(
+        True, plan.mode, f"updated Dockhand stack service '{plan.compose_service}'", details=details,
+    )
+
 async def execute_plan(plan: UpdatePlan, config: DockwatchConfig) -> UpdateExecutionResult:
     """Dispatch a plan to the executor for its mode.
 
@@ -1289,6 +1520,8 @@ async def execute_plan(plan: UpdatePlan, config: DockwatchConfig) -> UpdateExecu
     """
     if plan.mode == "portainer-compose":
         return await execute_portainer_compose_update(plan, config)
+    if plan.mode == "dockhand-compose":
+        return await execute_dockhand_compose_update(plan, config)
     if plan.mode == "agent-update":
         return await execute_agent_update(plan, config)
     if plan.mode == "agent-rollback":

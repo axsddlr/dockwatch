@@ -83,6 +83,16 @@ workdir = "/srv/downloads"
 files = ["compose.yml", "compose.override.yml"]
 project_name = "downloads"
 
+[dockhand]
+# Optional: update Dockhand-managed compose stacks through Dockhand's API.
+# Create an API token in Dockhand (Settings -> API tokens) and use the
+# environment id from GET /api/environments (usually 1 for the local host).
+enabled = false
+url = "http://dockhand:3000"
+api_token = ""
+environment_id = 1
+deploy_timeout = 120
+
 [trivy]
 # Vulnerability scanning via Trivy (https://trivy.dev)
 # The Docker Compose image bundles trivy — no separate install needed.

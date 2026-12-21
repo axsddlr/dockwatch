@@ -49,7 +49,7 @@ from .registry import check_all
 from .scheduler import ScheduledCheckRunner
 from .sources import discover_containers, discover_environments
 from .trivy import TrivyNotFoundError, scan_image
-from .updater import build_update_plan, describe_update_plan, execute_update
+from .updater import build_update_plan, describe_update_plan, execute_plan
 
 logger = logging.getLogger(__name__)
 
@@ -322,7 +322,7 @@ def update_container(
         typer.echo("Update cancelled.")
         raise typer.Exit(code=1)
 
-    execution = execute_update(plan, config)
+    execution = asyncio.run(execute_plan(plan, config))
     typer.echo(execution.message)
     for line in execution.details:
         if line:

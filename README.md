@@ -171,6 +171,20 @@ For dockwatch to update compose-managed containers (rewrite the tag in the compo
 - **Native Linux**: bind-mount only the specific directories containing your compose stacks (e.g. `/opt/stacks:/opt/stacks`); do **not** mount the whole host root. Leave `HOST_MOUNT_PREFIX` unset.
 
 The bundled `docker-compose.yml` runs as non-root, includes a healthcheck (`GET /health`), log rotation, resource limits (1 CPU / 512 MB), and `tini` for signal handling.
+**Dockhand-managed stacks**: Dockhand runs `docker compose` inside its own
+container and stores stack files in its data volume, so Dockwatch cannot see or
+rewrite those files directly. Instead, enable the Dockhand integration in
+Settings (or `[dockhand]` in `config.toml`) with the Dockhand URL, a Dockhand
+API token with stack view/edit permission, and the target environment ID. Dockwatch then updates unconfigured
+compose projects through Dockhand's own API: it rewrites the service image tag
+in the stack's compose content, saves it with a conflict hash, and lets
+Dockhand pull and redeploy. Stacks explicitly mapped in `compose_projects`
+continue to use local file updates. The service must pin a literal `image:
+repo:tag` line; quoted or variable-interpolated image references are refused
+rather than guessed. If Dockhand persists the edited compose file but the
+redeploy itself fails, the new file remains saved until the deploy failure is
+fixed and the stack is redeployed.
+
 
 ## Docker Image
 

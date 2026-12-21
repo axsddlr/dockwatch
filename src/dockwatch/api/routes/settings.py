@@ -13,9 +13,17 @@ from urllib.parse import urlparse
 from fastapi import APIRouter, Depends, HTTPException
 
 from ...config import hooks_enabled, load_config, save_config
-from ...integrations import AgentClient, AgentError, PortainerClient, PortainerError
+from ...integrations import (
+    AgentClient,
+    AgentError,
+    DockhandClient,
+    DockhandError,
+    PortainerClient,
+    PortainerError,
+)
 from ...models import ContainerInfo, RegistryType, UpdateResult
 from ...notifiers import send_configured_notifications
+from ...utils import is_masked
 from ..deps import get_config, get_store
 from ..rate_limit import rate_limit
 from ..security import require_permission
@@ -125,23 +133,44 @@ def _validate_public_url(raw: str) -> str:
     return url
 
 
-def _validate_agent_url(raw: str) -> str:
-    """Loose URL check for agent endpoints.
+def _validate_agent_url(raw: str, *, label: str = "Agent") -> str:
+    """Loose URL check for admin-trusted service endpoints.
 
-    Agents are explicitly trusted by the admin (and usually live on
+    Agents and Dockhand are explicitly trusted by the admin (and usually live on
     LAN/VPN/private networks), so unlike notification URLs this does NOT
     apply the SSRF private-address restriction — only scheme + hostname
     sanity.
     """
     url = raw.strip()
     if not url:
-        raise HTTPException(status_code=422, detail="Agent URL must not be empty.")
+        raise HTTPException(status_code=422, detail=f"{label} URL must not be empty.")
     parsed = urlparse(url)
     if parsed.scheme not in {"http", "https"}:
-        raise HTTPException(status_code=422, detail=f"Unsupported agent URL scheme: {parsed.scheme}")
+        raise HTTPException(status_code=422, detail=f"Unsupported {label.lower()} URL scheme: {parsed.scheme}")
     if parsed.hostname is None:
-        raise HTTPException(status_code=422, detail="Agent URL must include a hostname.")
+        raise HTTPException(status_code=422, detail=f"{label} URL must include a hostname.")
     return url
+
+
+def _normalized_service_url(raw: str) -> tuple | None:
+    """Normalize a Dockhand/agent base URL for exact saved-endpoint matching."""
+    try:
+        parsed = urlparse(raw.strip())
+        scheme = parsed.scheme.lower()
+        if scheme not in {"http", "https"} or not parsed.hostname:
+            return None
+        port = parsed.port or (443 if scheme == "https" else 80)
+        return (
+            scheme,
+            parsed.hostname.lower(),
+            port,
+            parsed.path.rstrip("/"),
+            parsed.params,
+            parsed.query,
+            parsed.fragment,
+        )
+    except ValueError:
+        return None
 
 
 @router.get("/settings", dependencies=[Depends(require_permission("manage_settings"))])
@@ -175,6 +204,11 @@ def put_settings(body: dict[str, Any]) -> Any:
             raw_value = body.get(field, getattr(existing, field))
             if raw_value is not None:
                 _validate_public_url(str(raw_value))
+        dockhand_payload = body.get("dockhand")
+        if isinstance(dockhand_payload, dict) and "url" in dockhand_payload:
+            raw_dockhand_url = str(dockhand_payload.get("url") or "").strip()
+            if raw_dockhand_url:
+                _validate_agent_url(raw_dockhand_url, label="Dockhand")
         flags_before = {
             "pinned": store.get_pinned(),
             "ignored": store.get_ignored(),
@@ -188,6 +222,8 @@ def put_settings(body: dict[str, Any]) -> Any:
                 value = getattr(updated, field)
                 if value:
                     _validate_public_url(value)
+            if updated.dockhand.url.strip():
+                _validate_agent_url(updated.dockhand.url, label="Dockhand")
             save_config(updated)
         except (TypeError, ValueError) as exc:
             store.set_pinned(flags_before["pinned"])
@@ -287,6 +323,39 @@ def test_portainer(body: dict[str, str]) -> Any:
     try:
         environments = asyncio.run(client.test_connection())
     except PortainerError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    return {"ok": True, "environments": [{"id": e.id, "name": e.name} for e in environments]}
+
+
+@router.post("/settings/test-dockhand", dependencies=[Depends(require_permission("manage_settings")), _mutate_limit])
+def test_dockhand(body: dict[str, str]) -> Any:
+    url = body.get("url", "").strip()
+    api_token = body.get("api_token", "").strip()
+    if not url or not api_token:
+        raise HTTPException(status_code=422, detail="Both 'url' and 'api_token' are required.")
+
+    url = _validate_agent_url(url, label="Dockhand")
+    if is_masked(api_token):
+        saved_dockhand = load_config().dockhand
+        saved_token = saved_dockhand.api_token.strip()
+        if not saved_token:
+            raise HTTPException(status_code=422, detail="Re-enter the Dockhand API token; no saved token is available.")
+        if _normalized_service_url(url) != _normalized_service_url(saved_dockhand.url):
+            raise HTTPException(
+                status_code=422,
+                detail="Re-enter the Dockhand API token; a saved token can only be reused with the saved Dockhand URL.",
+            )
+        api_token = saved_token
+
+    try:
+        client = DockhandClient(base_url=url, api_token=api_token)
+    except DockhandError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    try:
+        environments = asyncio.run(client.test_connection())
+    except DockhandError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     return {"ok": True, "environments": [{"id": e.id, "name": e.name} for e in environments]}

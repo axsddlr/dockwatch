@@ -326,8 +326,21 @@ class TrivyInflightReliabilityTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("img1", trivy_route._inflight_scans)
                 self.assertEqual(calls["n"], 1)
 
-                second = asyncio.create_task(trivy_route.run_scan("web"))
-                await asyncio.sleep(0)
+                # Image lookup runs in a worker thread. One loop tick cannot
+                # guarantee that the second caller has joined the shared scan.
+                shared = trivy_route._inflight_scans["img1"]
+                joined = asyncio.Event()
+                shield = asyncio.shield
+
+                def observe_join(task):
+                    waiter = shield(task)
+                    if task is shared:
+                        joined.set()
+                    return waiter
+
+                with patch.object(asyncio, "shield", side_effect=observe_join):
+                    second = asyncio.create_task(trivy_route.run_scan("web"))
+                    await asyncio.wait_for(joined.wait(), timeout=2.0)
                 self.assertEqual(calls["n"], 1, "second caller must share the in-flight scan")
                 release.set()
                 result = await asyncio.wait_for(second, timeout=1.0)
